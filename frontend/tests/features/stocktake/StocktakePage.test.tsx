@@ -281,4 +281,21 @@ describe('StocktakePage', () => {
     expect(screen.queryByRole('button', { name: 'Duyệt kiểm kê' })).toBeNull();
     expect(mocks.approveStockDocument).not.toHaveBeenCalled();
   });
+
+  it('allows OWNER to approve an ADJUST stocktake created by someone else', async () => {
+    mocks.user.current = {
+      id: 9,
+      username: 'owner',
+      fullName: 'Chủ cửa hàng',
+      role: 'OWNER' as const,
+      branches: [branch],
+    };
+    mocks.document.current = {
+      ...draft(),
+      items: [{ ...draft().items[0], countedQuantity: 8 }],
+    };
+    renderDetail();
+
+    expect(await screen.findByRole('button', { name: 'Duyệt kiểm kê' })).toBeTruthy();
+  });
 });

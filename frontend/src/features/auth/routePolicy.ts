@@ -20,7 +20,7 @@ export const POS_ROLES: readonly Role[] = ['BRANCH_MANAGER', 'CASHIER'];
 export const OPERATIONS_ROLES: readonly Role[] = ['OWNER', 'BRANCH_MANAGER', 'STOREKEEPER'];
 export const STOCK_DOCUMENT_ROLES: readonly Role[] = ['OWNER', 'BRANCH_MANAGER', 'STOREKEEPER'];
 export const PROMOTION_ROLES: readonly Role[] = ['OWNER', 'BRANCH_MANAGER'];
-export const STOCKTAKE_ROLES: readonly Role[] = ['BRANCH_MANAGER', 'STOREKEEPER'];
+export const STOCKTAKE_ROLES: readonly Role[] = ['OWNER', 'BRANCH_MANAGER', 'STOREKEEPER'];
 export const REPORT_ROLES: readonly Role[] = ['OWNER', 'BRANCH_MANAGER'];
 export const ADMIN_ROLES: readonly Role[] = ['ADMIN'];
 

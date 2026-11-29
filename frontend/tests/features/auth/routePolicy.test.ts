@@ -31,7 +31,7 @@ describe('auth route policy', () => {
     expect(canOpenRoutePath('OWNER', APP_PATHS.promotions)).toBe(true);
     expect(canOpenRoutePath('BRANCH_MANAGER', APP_PATHS.promotions)).toBe(true);
     expect(canOpenRoutePath('STOREKEEPER', APP_PATHS.promotions)).toBe(false);
-    expect(canOpenRoutePath('OWNER', APP_PATHS.stocktake)).toBe(false);
+    expect(canOpenRoutePath('OWNER', APP_PATHS.stocktake)).toBe(true);
     expect(canOpenRoutePath('BRANCH_MANAGER', APP_PATHS.stocktake)).toBe(true);
     expect(canOpenRoutePath('STOREKEEPER', APP_PATHS.stocktake)).toBe(true);
     expect(canOpenRoutePath('OWNER', APP_PATHS.reports)).toBe(true);

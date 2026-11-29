@@ -64,7 +64,7 @@ export const MENU: MenuItem[] = [
         key: 'stocktake',
         label: 'Kiểm kê',
         to: APP_PATHS.stocktake,
-        roles: ['BRANCH_MANAGER', 'STOREKEEPER'],
+        roles: ['OWNER', 'BRANCH_MANAGER', 'STOREKEEPER'],
       },
       { key: 'ledger', label: 'Sổ giao dịch', to: APP_PATHS.ledger, roles: STAFF },
     ],

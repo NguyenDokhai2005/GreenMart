@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { AsyncBlock, Button, Dialog, Input, Select, Toast } from '../../components/ui';
-import type { CurrentUser } from '../../api/client';
 import { searchProducts } from '../../api/client';
 import type { components } from '../../api/schema';
 import { useOperationsScope } from '../../layouts/operations/useOperationsScope';
@@ -54,12 +53,10 @@ function errorFields(error: unknown) {
 
 function PromotionFormDialog({
   promotion,
-  user,
   onClose,
   onSaved,
 }: {
   promotion?: Promotion;
-  user: CurrentUser;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -358,7 +355,6 @@ function PromotionFormDialog({
             </label>
           ))}
         </fieldset>
-        <span className="promo-form__owner">Đang thao tác với vai trò {user.role}.</span>
       </div>
     </Dialog>
   );
@@ -590,7 +586,6 @@ export default function PromotionsPage() {
       {editing !== undefined && (
         <PromotionFormDialog
           promotion={editing ?? undefined}
-          user={user}
           onClose={() => setEditing(undefined)}
           onSaved={() => {
             setEditing(undefined);
