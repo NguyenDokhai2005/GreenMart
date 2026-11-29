@@ -59,9 +59,12 @@ Có 5 vai trò người dùng và 1 tác nhân hệ thống; quyền được gi
 | Nhận hàng chuyển kho                            |       |       | CN           |                  | CN (đích)  |
 | Xem tồn kho                                     | X     | X     | CN           | CN               | CN         |
 | Xem dashboard, báo cáo doanh thu                |       | X     | CN           |                  |            |
-| Xem dự báo, gợi ý nhập                          |       | X     | CN           |                  | CN         |
+| Xem dự báo theo ngày                            |       | X     | CN           |                  |            |
+| Xem gợi ý nhập hàng                             |       | X     | CN           |                  | CN         |
 | Chạy lại dự báo                                 | X     | X     |              |                  |            |
 | Xem sync log, gửi lại đồng bộ                   | X     | Xem   |              |                  |            |
+
+Hồ sơ khách được dùng chung toàn chuỗi. Quản lý hoặc thu ngân có chi nhánh được gán được tạo khách. Họ được sửa hồ sơ khi ít nhất một chi nhánh đang được gán có đơn của khách ở trạng thái COMPLETED hoặc RETURNED. Khách mua ở nhiều nơi có thể được sửa từ mỗi chi nhánh đủ điều kiện. Khi khách chưa phát sinh giao dịch như trên, chỉ OWNER được sửa. Quyền đổi trạng thái khách thuộc OWNER hoặc quản lý đủ điều kiện.
 
 Người lập phiếu không được tự duyệt phiếu của mình (tách người lập và người duyệt).
 
@@ -177,8 +180,8 @@ Tạm tính 238.000 đ → trừ giảm dòng còn 223.000 đ → KM-10 giảm 1
 | NEW                 | REJECTED  | Thiếu tồn hoặc SKU chưa ánh xạ                  | Hệ thống              | Không                                       |
 | RESERVED            | CONFIRMED | Thanh toán thành công, hoặc đơn COD             | Hệ thống              | Không                                       |
 | RESERVED            | EXPIRED   | Quá 15 phút chưa thanh toán (job chạy mỗi phút) | Hệ thống              | reserved giảm (RELEASE)                     |
-| RESERVED, CONFIRMED | CANCELLED | Kênh hoặc khách hủy; QL chi nhánh hủy kèm lý do | Kênh, QL chi nhánh    | reserved giảm; hoàn tiền giả lập nếu đã trả |
-| CONFIRMED           | COMPLETED | Thủ kho/QL xác nhận đã bàn giao                 | Thủ kho, QL chi nhánh | on_hand và reserved cùng giảm (SALE)        |
+| RESERVED, CONFIRMED | CANCELLED | Kênh hoặc khách hủy; người xử lý nội bộ hủy kèm lý do | Kênh, OWNER, QL chi nhánh    | reserved giảm; hoàn tiền giả lập nếu đã trả |
+| CONFIRMED           | COMPLETED | Xác nhận đã bàn giao                            | OWNER, thủ kho, QL chi nhánh | on_hand và reserved cùng giảm (SALE)        |
 | COMPLETED           | RETURNED  | Trả toàn bộ đơn (mục 5)                         | QL chi nhánh          | on_hand tăng (RETURN)                       |
 
 ![Vòng đời đơn online](images/online-order-states.png)
@@ -207,7 +210,7 @@ Hủy chỉ áp dụng cho đơn chưa giao (nhả giữ chỗ); trả hàng áp
 
 ### 5.1 Hủy đơn
 
-1.  QL chi nhánh mở đơn RESERVED hoặc CONFIRMED, chọn Hủy và lý do (khách đổi ý, hết hàng thực tế, sai thông tin, khác).
+1.  OWNER hoặc QL của chi nhánh xử lý mở đơn RESERVED hoặc CONFIRMED, chọn Hủy và lý do (khách đổi ý, hết hàng thực tế, sai thông tin, khác).
 
 2.  Hệ thống nhả toàn bộ giữ chỗ (RELEASE), đơn CANCELLED, hoàn tiền giả lập nếu đã thanh toán, hoàn lượt dùng khuyến mại.
 
@@ -251,16 +254,16 @@ Mọi phiếu kho đi qua Nháp → Duyệt; tồn chỉ thay đổi tại bư�
 
 | Phiếu              | Người lập        | Người duyệt  | Trạng thái                               | Tồn thay đổi khi                  | Giao dịch sổ kho          |
 |--------------------|------------------|--------------|------------------------------------------|-----------------------------------|---------------------------|
-| Nhập hàng (UC-05)  | Thủ kho          | QL chi nhánh | DRAFT → APPROVED / CANCELLED             | Duyệt: on_hand tăng               | IMPORT                    |
-| Xuất hủy (UC-06)   | Thủ kho          | QL chi nhánh | DRAFT → APPROVED / CANCELLED             | Duyệt: on_hand giảm               | EXPORT                    |
+| Nhập hàng (UC-05)  | Thủ kho          | OWNER hoặc QL chi nhánh | DRAFT → APPROVED / CANCELLED             | Duyệt: on_hand tăng               | IMPORT                    |
+| Xuất hủy (UC-06)   | Thủ kho          | OWNER hoặc QL chi nhánh | DRAFT → APPROVED / CANCELLED             | Duyệt: on_hand giảm               | EXPORT                    |
 | Chuyển kho (UC-07) | Thủ kho CN nguồn | QL CN nguồn  | DRAFT → APPROVED → IN_TRANSIT → RECEIVED | Xuất: nguồn giảm; Nhận: đích tăng | TRANSFER_OUT, TRANSFER_IN |
-| Kiểm kê (UC-08)    | Thủ kho          | QL chi nhánh | DRAFT → APPROVED                         | Duyệt: on_hand = số đếm           | ADJUST (±chênh lệch)      |
+| Kiểm kê (UC-08)    | Thủ kho          | OWNER hoặc QL chi nhánh | DRAFT → APPROVED                         | Duyệt: on_hand = số đếm           | ADJUST (±chênh lệch)      |
 
 ### 6.1 Nhập hàng
 
 1.  Thủ kho tạo phiếu: nhà cung cấp, ngày nhận, danh sách sản phẩm, số lượng, giá nhập.
 
-2.  QL chi nhánh kiểm tra và duyệt. Hệ thống cộng on_hand, ghi IMPORT, cập nhật giá vốn bình quân, gỡ cảnh báo tồn thấp nếu đã vượt ngưỡng.
+2.  OWNER hoặc QL của chi nhánh trên phiếu kiểm tra và duyệt. Hệ thống cộng on_hand, ghi IMPORT, cập nhật giá vốn bình quân, gỡ cảnh báo tồn thấp nếu đã vượt ngưỡng.
 
 Giá vốn bình quân mới = (tồn cũ × giá vốn cũ + SL nhập × giá nhập) / (tồn cũ + SL nhập). Ví dụ: tồn 20 gói giá vốn 10.000 đ, nhập 30 gói giá 11.000 đ → (200.000 + 330.000) / 50 = 10.600 đ.
 
@@ -439,11 +442,16 @@ Dự báo chạy lúc 02:00 hằng đêm cho từng sản phẩm × chi nhánh, 
 
 - Baseline 1: naive theo tuần (bán ngày D = bán ngày D − 7). Baseline 2: trung bình trượt 28 ngày.
 
-- Tập kiểm tra là 30 ngày cuối của dữ liệu; huấn luyện trên toàn bộ dữ liệu trước đó, không trộn ngẫu nhiên.
+- Tập kiểm tra là 30 ngày cuối của dữ liệu (khóa trước đánh giá); huấn luyện trên toàn bộ dữ liệu trước đó, không trộn ngẫu nhiên.
 
-- Báo cáo MAE và WAPE tổng và theo nhóm (bán chạy, bán chậm) cho cả hai tầm 7 và 30 ngày.
+- Chuẩn báo cáo metric (#423):
+  - **Metric chính của lượt chạy (`ForecastRun.mae`, `wape`, `baselineMae`, `baselineWape`)**: đo tổng nhu cầu tầm **7 ngày** nhóm `overall` sau hậu xử lý (`HORIZON_AGGREGATE_POSTPROC`, loại ngày stockout `EXCLUDED_CLEAN`), đối chiếu với baseline tốt nhất (`weekly_naive` hoặc `rolling_mean_28`) trên cùng tập chuỗi, khoảng ngày, nguồn dữ liệu, origin và quy tắc fallback `< 28` ngày.
+  - **Breakdown đầy đủ ở Run Detail (`metricsBreakdown`)**: công khai cả hai tầm **7 ngày** (kèm `rolling H7` trên cửa sổ 30 ngày) và **30 ngày**, cả `HORIZON_AGGREGATE_POSTPROC`, `WEEKLY_AGGREGATE_POSTPROC` và `DAILY_CELL_RAW` (kèm tỷ lệ phủ/số ô stockout bị loại), phân theo `overall`, `top_200`, `slow_moving`, `zero_demand`, `non_zero_demand`.
+  - **Truy vết & tương thích dữ liệu cũ**: tách bạch `cutoffDate` (ngày dữ liệu phục vụ cuối cùng `D`) với `evaluationCutoffDate` (ngày gốc backtest), kèm `postprocessVersion`, `metricProtocolVersion`, `dataSource`, `dataSourceHash`. Lượt chạy cũ trước chuẩn #423 giữ nguyên số liệu và đánh dấu `legacy = true`.
+  - **Chính sách hậu xử lý v1**: giữ ngưỡng `0.4` cố định cho nhóm bán chậm (`predicted_qty < 0.4 -> 0`, giữ nguyên giá trị `== 0.4`), áp dụng trước fallback chuỗi `< 28` ngày và chặn không âm `>= 0`.
+  - **Định nghĩa WAPE & biên dữ liệu**: `wape` là tỉ lệ (có thể `> 1`, UI nhân `100` để hiển thị `%`). Nếu tổng thực tế `<= 0` thì `wape = null` (N/A), vẫn báo MAE, số mẫu và `zeroPredRatio`, không dùng N/A để kết luận đạt.
 
-- Đạt yêu cầu khi WAPE của mô hình thấp hơn baseline tốt nhất ở cả hai tầm.
+- Đạt yêu cầu AC-05 khi WAPE của mô hình sau hậu xử lý thấp hơn baseline tốt nhất ở **cả hai tầm 7 và 30 ngày** trên cùng giao thức đánh giá và công bố đầy đủ giới hạn benchmark.
 
 **Yêu cầu với dữ liệu sinh giả** (vì đề tài cần 10.000 đơn lịch sử)
 

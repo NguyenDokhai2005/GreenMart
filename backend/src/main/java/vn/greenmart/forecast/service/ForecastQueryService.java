@@ -28,7 +28,7 @@ public class ForecastQueryService {
 
     @Transactional(readOnly = true)
     public ForecastResponse get(Long branchId, Long productId, Integer horizon, Long runId) {
-        SecurityUtils.requireRole("OWNER", "BRANCH_MANAGER", "STOREKEEPER");
+        SecurityUtils.requireRole("OWNER", "BRANCH_MANAGER");
         if (branchId == null || branchId <= 0 || productId == null || productId <= 0
                 || (runId != null && runId <= 0) || (horizon != null && horizon != 7 && horizon != 30)) {
             throw new AppException(ErrorCode.VALIDATION_ERROR);
@@ -56,7 +56,10 @@ public class ForecastQueryService {
         var horizons = grouped.entrySet().stream().map(entry -> new ForecastHorizon(
                 entry.getKey(), entry.getValue().stream().map(ForecastPoint::predictedQty)
                         .reduce(BigDecimal.ZERO, BigDecimal::add), List.copyOf(entry.getValue()))).toList();
+        String postprocessVersion = metadata.postprocessVersion();
+        String servingAggregation = postprocessVersion != null ? "SUM_OF_POSTPROCESSED_DAILY_POINTS" : null;
         return new ForecastResponse(metadata.runId(), cutoffDate, metadata.generatedAt(), metadata.modelVersion(),
+                postprocessVersion, servingAggregation,
                 metadata.branch(), metadata.productId(), metadata.sku(), metadata.productName(), metadata.unit(), horizons);
     }
 }
