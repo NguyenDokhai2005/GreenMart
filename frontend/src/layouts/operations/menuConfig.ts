@@ -43,7 +43,13 @@ export const MENU: MenuItem[] = [
   { key: 'staff-read', label: 'Nhân sự', to: OP + '/staff', roles: ['OWNER'] },
   { key: 'products-admin', label: 'Sản phẩm', to: AD + '/products', roles: ['ADMIN'] },
   { key: 'customers', label: 'Khách hàng', to: `${OP}/customers`, icon: 'customers', roles: STAFF },
-  { key: 'promotions', label: 'Khuyến mại', to: `${OP}/promotions`, icon: 'promo', roles: MANAGER },
+  {
+    key: 'promotions',
+    label: 'Khuyến mại',
+    to: APP_PATHS.promotions,
+    icon: 'promo',
+    roles: MANAGER,
+  },
   {
     key: 'warehouse',
     label: 'Kho',
@@ -58,7 +64,12 @@ export const MENU: MenuItem[] = [
         roles: STAFF,
       },
       { key: 'transfers', label: 'Chuyển kho', to: `${OP}/transfers`, roles: STAFF },
-      { key: 'stocktake', label: 'Kiểm kê', to: `${OP}/stocktake`, roles: STAFF },
+      {
+        key: 'stocktake',
+        label: 'Kiểm kê',
+        to: APP_PATHS.stocktake,
+        roles: ['OWNER', 'BRANCH_MANAGER', 'STOREKEEPER'],
+      },
       { key: 'ledger', label: 'Sổ giao dịch', to: APP_PATHS.ledger, roles: STAFF },
     ],
   },
@@ -69,7 +80,7 @@ export const MENU: MenuItem[] = [
     roles: ['STOREKEEPER'],
   },
   { key: 'forecast', label: 'Dự báo', to: `${OP}/forecast`, icon: 'forecast', roles: MANAGER },
-  { key: 'reports', label: 'Báo cáo', to: `${OP}/reports`, icon: 'report', roles: MANAGER },
+  { key: 'reports', label: 'Báo cáo', to: APP_PATHS.reports, icon: 'report', roles: MANAGER },
   {
     key: 'admin',
     label: 'Quản trị',
