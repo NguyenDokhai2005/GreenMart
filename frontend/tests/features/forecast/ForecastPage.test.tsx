@@ -126,19 +126,28 @@ describe('ForecastPage', () => {
     );
     expect(getReplenishment).toHaveBeenCalledWith(7, 11, expect.anything());
     await waitFor(() => {
-      expect(getForecast).toHaveBeenCalledWith({ branchId: 7, productId: 11 }, expect.anything());
+      expect(getForecast).toHaveBeenCalledWith(
+        { branchId: 7, productId: 11, horizon: 7 },
+        expect.anything(),
+      );
     });
     expect(
       await screen.findByRole('group', { name: 'Biểu đồ dự báo nhu cầu 7 ngày' }),
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '30 ngày' }));
+    await waitFor(() => {
+      expect(getForecast).toHaveBeenCalledWith(
+        { branchId: 7, productId: 11, horizon: 30 },
+        expect.anything(),
+      );
+    });
     expect(
       await screen.findByRole('group', { name: 'Biểu đồ dự báo nhu cầu 30 ngày' }),
     ).toBeTruthy();
   });
 
-  it('shows an empty forecast state when replenishment has no forecast', async () => {
+  it('loads the forecast when replenishment demand is not available', async () => {
     getReplenishment.mockResolvedValueOnce({
       branchId: 7,
       productId: 11,
@@ -157,8 +166,13 @@ describe('ForecastPage', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('Chưa có dữ liệu dự báo cho sản phẩm này')).toBeTruthy();
-    expect(getForecast).not.toHaveBeenCalled();
+    expect(
+      await screen.findByRole('group', { name: 'Biểu đồ dự báo nhu cầu 7 ngày' }),
+    ).toBeTruthy();
+    expect(getForecast).toHaveBeenCalledWith(
+      { branchId: 7, productId: 11, horizon: 7 },
+      expect.anything(),
+    );
   });
 
   it('does not show an empty placeholder while the inventory request is pending', async () => {

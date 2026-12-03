@@ -110,26 +110,27 @@ function ForecastPage({ suggestionsOnly = false }: { suggestionsOnly?: boolean }
   );
 
   const rows = inventory.data?.rows;
-  const eligibleRows = rows?.filter((row) => row.replenishment.forecastDemand != null);
-  const selectedRow =
-    rows?.find((row) => rowKey(row.item) === selectedProductKey) ?? eligibleRows?.[0] ?? rows?.[0];
-  const selectedHasForecast = selectedRow?.replenishment.forecastDemand != null;
+  const selectedRow = rows?.find((row) => rowKey(row.item) === selectedProductKey) ?? rows?.[0];
   const loadForecast = useCallback(
     (signal: AbortSignal) => {
-      if (!selectedRow || !selectedHasForecast) {
-        return Promise.reject(new Error('Sản phẩm chưa có dữ liệu dự báo.'));
+      if (!selectedRow) {
+        return Promise.reject(new Error('Chưa chọn sản phẩm để tải dự báo.'));
       }
       return getForecast(
-        { branchId: selectedRow.item.branch.id, productId: selectedRow.item.productId },
+        {
+          branchId: selectedRow.item.branch.id,
+          productId: selectedRow.item.productId,
+          horizon,
+        },
         signal,
       );
     },
-    [selectedHasForecast, selectedRow],
+    [horizon, selectedRow],
   );
   const forecast = useCatalogQuery(
-    `forecast-series:${selectedRow ? rowKey(selectedRow.item) : 'none'}`,
+    `forecast-series:${selectedRow ? rowKey(selectedRow.item) : 'none'}:${horizon}`,
     loadForecast,
-    !suggestionsOnly && selectedHasForecast,
+    !suggestionsOnly && !!selectedRow,
   );
   const selectedForecast = forecastHorizon(forecast.data, horizon);
   const chartData: ForecastChartPoint[] =
@@ -166,9 +167,7 @@ function ForecastPage({ suggestionsOnly = false }: { suggestionsOnly?: boolean }
     ) ?? 0;
   const chartEmpty =
     !!inventory.data &&
-    (inventory.data.rows.length === 0 ||
-      !selectedHasForecast ||
-      selectedForecast?.points.length === 0);
+    (inventory.data.rows.length === 0 || !selectedForecast || selectedForecast.points.length === 0);
 
   return (
     <div className="forecast-page">
@@ -198,7 +197,7 @@ function ForecastPage({ suggestionsOnly = false }: { suggestionsOnly?: boolean }
         >
           {inventory.pending ? null : (
             <>
-              <Metric label="Có dự báo (trang)" value={String(forecastCount)} />
+              <Metric label="Có nhu cầu ROP (trang)" value={String(forecastCount)} />
               <Metric label="Nhu cầu ROP (trang)" value={formatQuantity(demandTotal)} />
               <Metric label="Gợi ý nhập (trang)" value={formatQuantity(suggestedTotal)} />
             </>
@@ -321,7 +320,7 @@ function ForecastPage({ suggestionsOnly = false }: { suggestionsOnly?: boolean }
               )}
               {rowCount > 0 && (
                 <p className="forecast-page__page-note">
-                  Đang hiển thị {rowCount} sản phẩm · {forecastCount} có dự báo
+                  Đang hiển thị {rowCount} sản phẩm · {forecastCount} có nhu cầu ROP
                 </p>
               )}
             </>
