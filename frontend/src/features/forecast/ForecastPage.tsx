@@ -165,9 +165,7 @@ function ForecastPage({ suggestionsOnly = false }: { suggestionsOnly?: boolean }
     ) ?? 0;
   const chartEmpty =
     !!inventory.data &&
-    (inventory.data.rows.length === 0 ||
-      !selectedForecast ||
-      selectedForecast.points.length === 0);
+    (inventory.data.rows.length === 0 || !selectedForecast || selectedForecast.points.length === 0);
 
   return (
     <div className="forecast-page">
