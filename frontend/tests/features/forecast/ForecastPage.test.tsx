@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../../../src/api/client';
 import ForecastPage from '../../../src/features/forecast/ForecastPage';
 
 const { getForecast, getReplenishment, listInventory, scopeState } = vi.hoisted(() => ({
@@ -25,6 +26,16 @@ vi.mock('../../../src/features/forecast/forecastApi', () => ({
   getForecast,
 }));
 
+vi.mock('../../../src/components/charts/ForecastAreaChart', () => ({
+  default: ({ data, horizon }: { data: readonly unknown[]; horizon: 7 | 30 }) => (
+    <div
+      role="group"
+      aria-label={`Biểu đồ dự báo nhu cầu ${horizon} ngày`}
+      data-point-count={data.length}
+    />
+  ),
+}));
+
 vi.mock('../../../src/layouts/operations/useOperationsScope', () => ({
   useOperationsScope: () => scopeState,
 }));
@@ -44,6 +55,14 @@ const inventoryItem = {
   updatedAt: '2026-11-20T08:00:00+07:00',
 };
 
+function forecastPoints(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 10, 21 + index)).toISOString().slice(0, 10),
+    predictedQty: 2,
+    actualQty: null,
+  }));
+}
+
 const forecastResponse = {
   runId: 5,
   cutoffDate: '2026-11-20',
@@ -58,12 +77,12 @@ const forecastResponse = {
     {
       horizon: 7,
       totalPredictedQty: 14,
-      points: [{ date: '2026-11-21', predictedQty: 2, actualQty: null }],
+      points: forecastPoints(7),
     },
     {
       horizon: 30,
       totalPredictedQty: 60,
-      points: [{ date: '2026-11-21', predictedQty: 2, actualQty: null }],
+      points: forecastPoints(30),
     },
   ],
 };
@@ -128,17 +147,20 @@ describe('ForecastPage', () => {
     await waitFor(() => {
       expect(getForecast).toHaveBeenCalledWith({ branchId: 7, productId: 11 }, expect.anything());
     });
-    expect(
-      await screen.findByRole('group', { name: 'Biểu đồ dự báo nhu cầu 7 ngày' }),
-    ).toBeTruthy();
+    const sevenDayChart = await screen.findByRole('group', {
+      name: 'Biểu đồ dự báo nhu cầu 7 ngày',
+    });
+    expect(sevenDayChart.getAttribute('data-point-count')).toBe('7');
 
     fireEvent.click(screen.getByRole('button', { name: '30 ngày' }));
-    expect(
-      await screen.findByRole('group', { name: 'Biểu đồ dự báo nhu cầu 30 ngày' }),
-    ).toBeTruthy();
+    const thirtyDayChart = await screen.findByRole('group', {
+      name: 'Biểu đồ dự báo nhu cầu 30 ngày',
+    });
+    expect(thirtyDayChart.getAttribute('data-point-count')).toBe('30');
+    expect(getForecast).toHaveBeenCalledTimes(1);
   });
 
-  it('shows an empty forecast state when replenishment has no forecast', async () => {
+  it('loads the forecast for both horizons when replenishment demand is null', async () => {
     getReplenishment.mockResolvedValueOnce({
       branchId: 7,
       productId: 11,
@@ -157,8 +179,32 @@ describe('ForecastPage', () => {
       </MemoryRouter>,
     );
 
+    expect(await screen.findByRole('heading', { name: 'Sữa tươi' })).toBeTruthy();
+    const sevenDayChart = await screen.findByRole('group', {
+      name: 'Biểu đồ dự báo nhu cầu 7 ngày',
+    });
+    expect(sevenDayChart.getAttribute('data-point-count')).toBe('7');
+    expect(getForecast).toHaveBeenCalledWith({ branchId: 7, productId: 11 }, expect.anything());
+
+    fireEvent.click(screen.getByRole('button', { name: '30 ngày' }));
+    const thirtyDayChart = await screen.findByRole('group', {
+      name: 'Biểu đồ dự báo nhu cầu 30 ngày',
+    });
+    expect(thirtyDayChart.getAttribute('data-point-count')).toBe('30');
+    expect(screen.queryByText('Chưa có dữ liệu dự báo cho sản phẩm này')).toBeNull();
+  });
+
+  it('shows an empty forecast state when the forecast API returns 404', async () => {
+    getForecast.mockRejectedValueOnce(new ApiError('Not found', 404));
+
+    render(
+      <MemoryRouter>
+        <ForecastPage />
+      </MemoryRouter>,
+    );
+
     expect(await screen.findByText('Chưa có dữ liệu dự báo cho sản phẩm này')).toBeTruthy();
-    expect(getForecast).not.toHaveBeenCalled();
+    expect(getForecast).toHaveBeenCalledWith({ branchId: 7, productId: 11 }, expect.anything());
   });
 
   it('does not show an empty placeholder while the inventory request is pending', async () => {
