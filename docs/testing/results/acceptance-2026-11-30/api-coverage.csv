@@ -1,0 +1,71 @@
+﻿API,Kiểm tra HTTP trực tiếp 30/11
+POST /auth/login,PASS
+POST /auth/refresh,NOT RUN
+POST /auth/logout,PASS
+GET /auth/me,PASS
+POST /auth/change-password,NOT RUN
+GET /branches,PASS
+GET /categories,PASS
+POST /categories,NOT RUN
+PUT /categories/{categoryId},NOT RUN
+DELETE /categories/{categoryId},NOT RUN
+GET /products,PASS
+POST /products,NOT RUN
+GET /products/lookup,NOT RUN
+GET /products/{productId},NOT RUN
+PUT /products/{productId},NOT RUN
+GET /customers,PASS
+POST /customers,NOT RUN
+GET /customers/{customerId},NOT RUN
+PUT /customers/{customerId},NOT RUN
+POST /customers/{customerId}/deactivate,NOT RUN
+GET /customers/{customerId}/orders,NOT RUN
+POST /orders/quote,NOT RUN
+POST /orders/pos,NOT RUN
+GET /orders,PASS
+GET /orders/{orderId},NOT RUN
+GET /returns,NOT RUN
+POST /returns,NOT RUN
+GET /returns/{returnId},NOT RUN
+POST /returns/{returnId}/approve,NOT RUN
+POST /returns/{returnId}/cancel,NOT RUN
+GET /inventory,PASS
+GET /inventory/{branchId}/{productId},NOT RUN
+GET /inventory/{branchId}/{productId}/replenishment,NOT RUN
+PUT /inventory/{branchId}/{productId}/replenishment,NOT RUN
+GET /inventory/transactions,NOT RUN
+POST /orders/{orderId}/complete,NOT RUN
+POST /orders/{orderId}/cancel,NOT RUN
+PUT /integrations/{channelCode}/products/{productId},NOT RUN
+POST /integrations/{channelCode}/orders,NOT RUN
+POST /integrations/{channelCode}/orders/{externalOrderId}/events,NOT RUN
+PUT /mock/{channelCode}/stock,NOT RUN
+PUT /mock/{channelCode}/orders/{externalOrderId}/status,NOT RUN
+GET /stock-documents,PASS
+POST /stock-documents,NOT RUN
+GET /stock-documents/{documentId},NOT RUN
+PUT /stock-documents/{documentId},NOT RUN
+GET /stock-documents/{documentId}/reconciliation,NOT RUN
+POST /stock-documents/{documentId}/approve,NOT RUN
+POST /stock-documents/{documentId}/receive,NOT RUN
+POST /stock-documents/{documentId}/cancel,NOT RUN
+GET /promotions,PASS
+POST /promotions,NOT RUN
+GET /promotions/{promotionId},NOT RUN
+PUT /promotions/{promotionId},NOT RUN
+POST /promotions/{promotionId}/status,NOT RUN
+GET /users,NOT RUN
+POST /users,NOT RUN
+GET /users/{userId},NOT RUN
+PUT /users/{userId},NOT RUN
+POST /users/{userId}/unlock,NOT RUN
+POST /users/{userId}/reset-password,NOT RUN
+GET /reports/revenue,PASS
+GET /reports/top-products,PASS
+GET /alerts/low-stock,NOT RUN
+GET /integrations/sync-logs,NOT RUN
+POST /integrations/sync-logs/{id}/retry,NOT RUN
+GET /forecasts,NOT RUN
+GET /forecasts/runs,NOT RUN
+POST /forecasts/runs,NOT RUN
+GET /forecasts/runs/{runId},NOT RUN

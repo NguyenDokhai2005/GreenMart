@@ -47,9 +47,9 @@ describe('menuForRole (AUTH-02)', () => {
     },
   );
 
-  it('ADMIN chỉ thấy nhóm Quản trị', () => {
+  it('ADMIN thấy danh mục sản phẩm và nhóm Quản trị', () => {
     const top = menuForRole('ADMIN').map((i) => i.key);
-    expect(top).toEqual(['admin']);
+    expect(top).toEqual(['products-admin', 'admin']);
     const k = keys(menuForRole('ADMIN'));
     expect(k).not.toContain('settings');
     expect(k).not.toContain('audit');
@@ -59,11 +59,16 @@ describe('menuForRole (AUTH-02)', () => {
     expect(menuForRole('CASHIER')).toEqual([]);
   });
 
-  it('nhóm Kho có đủ 5 mục con và Phiếu nhập/xuất trỏ đúng route của SV04', () => {
+  it('OWNER, QLCN và thủ kho thấy Kiểm kê; Phiếu nhập/xuất trỏ đúng route của SV04', () => {
     const wh = menuForRole('OWNER').find((i) => i.key === 'warehouse');
     expect(wh?.children).toHaveLength(5);
     expect(wh?.children?.find((c) => c.key === 'stock-documents')?.to).toBe(
       '/operations/stock-documents',
+    );
+    expect(keys(menuForRole('OWNER'))).toContain('stocktake');
+    expect(keys(menuForRole('STOREKEEPER'))).toContain('stocktake');
+    expect(menuForRole('BRANCH_MANAGER').find((i) => i.key === 'warehouse')?.children).toHaveLength(
+      5,
     );
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
+import { Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router';
 import type { ReactNode } from 'react';
 import type { Role } from '../../api/client';
 import { Button, Toast } from '../../components/ui';
@@ -25,6 +25,10 @@ import TransferListPage from '../transfers/TransferListPage';
 import { TransferCreatePage, TransferEditPage } from '../transfers/TransferFormPage';
 import StockDocumentsPage from '../stock-documents/StockDocumentsPage';
 import StockDocumentDetailDrawer from '../stock-documents/StockDocumentDetailDrawer';
+import PromotionsPage from '../promotions/PromotionsPage';
+import StocktakePage from '../stocktake/StocktakePage';
+import StocktakeDetailDrawer from '../stocktake/StocktakeDetailDrawer';
+import ReportsPage from '../reports/ReportsPage';
 import StockAlertsPage from '../dashboard/StockAlertsPage';
 import AdminBranchesPage from '../admin/AdminBranchesPage';
 import AdminChannelsPage from '../admin/AdminChannelsPage';
@@ -35,6 +39,9 @@ import {
   OPERATIONS_ROLES,
   POS_ROLES,
   resolveAuthHomeRedirect,
+  PROMOTION_ROLES,
+  STOCKTAKE_ROLES,
+  REPORT_ROLES,
 } from './routePolicy';
 import './AppRoutes.css';
 
@@ -287,12 +294,31 @@ export function AppRoutes() {
         }
       >
         <Route index element={<OperationsHome />} />
+        <Route
+          element={
+            <AuthBoundary allowedRoles={['OWNER']}>
+              <Outlet />
+            </AuthBoundary>
+          }
+        >
+          <Route path="staff" element={<AdminUsersPage mode="staff" readOnly />} />
+          <Route path="branches" element={<AdminBranchesPage />} />
+          <Route path="channels" element={<AdminChannelsPage readOnly />} />
+        </Route>
         <Route path="products" element={<ProductsPage />} />
         <Route path="customers" element={<CustomersPage />} />
         <Route path="inventory" element={<InventoryPage />} />
         <Route path="orders" element={<OrdersPage />} />
         <Route path="orders/:orderId" element={<OnlineOrderDetailPage />} />
-        <Route path="forecast" element={<ForecastPage />} />
+        <Route
+          path="forecast"
+          element={
+            <AuthBoundary allowedRoles={['OWNER', 'BRANCH_MANAGER']}>
+              <ForecastPage />
+            </AuthBoundary>
+          }
+        />
+        <Route path="replenishment" element={<ForecastPage suggestionsOnly />} />
         <Route path="alerts" element={<StockAlertsPage />} />
         <Route path="ledger" element={<InventoryLedgerPage />}>
           <Route path="orders/:id" element={<LedgerOrderDetailDialog />} />
@@ -304,6 +330,32 @@ export function AppRoutes() {
         <Route path="stock-documents" element={<StockDocumentsPage />}>
           <Route path=":id" element={<StockDocumentDetailDrawer />} />
         </Route>
+        <Route
+          path="promotions"
+          element={
+            <AuthBoundary allowedRoles={PROMOTION_ROLES}>
+              <PromotionsPage />
+            </AuthBoundary>
+          }
+        />
+        <Route
+          path="stocktake"
+          element={
+            <AuthBoundary allowedRoles={STOCKTAKE_ROLES}>
+              <StocktakePage />
+            </AuthBoundary>
+          }
+        >
+          <Route path=":id" element={<StocktakeDetailDrawer />} />
+        </Route>
+        <Route
+          path="reports"
+          element={
+            <AuthBoundary allowedRoles={REPORT_ROLES}>
+              <ReportsPage />
+            </AuthBoundary>
+          }
+        />
         <Route path="*" element={<WorkspaceMountPoint title="Chức năng đang phát triển" />} />
       </Route>
       <Route
@@ -315,6 +367,7 @@ export function AppRoutes() {
         }
       >
         <Route index element={<Navigate to="/admin/branches" replace />} />
+        <Route path="products" element={<ProductsPage />} />
         <Route path="branches" element={<AdminBranchesPage />} />
         <Route path="channels" element={<AdminChannelsPage />} />
         <Route path="staff" element={<AdminUsersPage mode="staff" />} />
