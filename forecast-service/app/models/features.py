@@ -93,6 +93,8 @@ class FeatureMatrixBuilder:
         )
         self.pivot_stockout = (
             indexed["stockout"]
+            .fillna(False)
+            .astype(bool)
             .unstack(level="sale_date", fill_value=False)
             .reindex(columns=self.unique_dates, fill_value=False)
         )

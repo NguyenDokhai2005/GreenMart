@@ -234,6 +234,8 @@ def evaluate_baselines_on_daily_sales(
 
     pivot_stockout = (
         indexed_df["stockout"]
+        .fillna(False)
+        .astype(bool)
         .unstack(level="sale_date", fill_value=False)
         .reindex(columns=unique_dates, fill_value=False)
     )

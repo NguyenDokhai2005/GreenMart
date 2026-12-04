@@ -23,6 +23,7 @@ from app.api.schemas import (
     ForecastRunDetailResponse,
 )
 from app.db.connection import get_db_connection
+from app.pipelines.daily_sales import InsufficientStockoutHistoryError
 from app.pipelines.forecast_service import (
     ActiveRunConflictError,
     DEFAULT_MODEL_VERSION,
@@ -32,6 +33,7 @@ from app.pipelines.forecast_service import (
     execute_background_forecast,
     get_forecast_run_detail,
     start_forecast_run,
+    verify_daily_sales_stockout_history,
 )
 from app.scheduler.forecast_scheduler import get_current_vn_time
 
@@ -123,7 +125,9 @@ def create_forecast_router(
                     expected_cutoff_date=expected_cutoff,
                     pipeline_fn=etl_pipeline_fn,
                 )
-                # 2. Khởi tạo forecast_run với kiểm tra cutoff
+                # 2. Kiểm tra lịch sử stockout trên daily_sales trước khi tạo run (#432)
+                verify_daily_sales_stockout_history(conn)
+                # 3. Khởi tạo forecast_run với kiểm tra cutoff
                 run_id, started_at = start_forecast_run(
                     conn,
                     model_version=DEFAULT_MODEL_VERSION,
@@ -134,6 +138,12 @@ def create_forecast_router(
             return JSONResponse(
                 status_code=status.HTTP_409_CONFLICT,
                 content={"code": "CONFLICT", "message": str(err)},
+            )
+        except InsufficientStockoutHistoryError as err:
+            logger.warning("Yêu cầu chạy dự báo bị chặn do thiếu lịch sử stockout: %s", err)
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={"code": "INSUFFICIENT_STOCKOUT_HISTORY", "message": str(err)},
             )
         except (EmptyDailySalesError, StaleDailySalesError) as err:
             logger.warning("Bảng daily_sales trống hoặc chưa được cập nhật dữ liệu mới: %s", err)

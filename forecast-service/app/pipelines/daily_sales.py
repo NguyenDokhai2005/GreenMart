@@ -15,12 +15,13 @@ import argparse
 from datetime import date, datetime, time, timedelta
 import io
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import sys
 import time as time_mod
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -39,8 +40,198 @@ except ImportError as err:
 
 from app.db.connection import get_db_connection
 
+logger = logging.getLogger(__name__)
+
 # Múi giờ chuẩn hệ thống
 TIMEZONE_VN = ZoneInfo("Asia/Ho_Chi_Minh")
+
+# Chuẩn hóa trạng thái, nguồn và chính sách chất lượng lịch sử stockout (#432)
+STOCKOUT_STATUS_FULL_DAY = "FULL_DAY"
+STOCKOUT_STATUS_PARTIAL_DAY = "PARTIAL_DAY"
+STOCKOUT_STATUS_NONE = "NONE"
+STOCKOUT_STATUS_UNKNOWN = "UNKNOWN"
+VALID_STOCKOUT_STATUSES = {
+    STOCKOUT_STATUS_FULL_DAY,
+    STOCKOUT_STATUS_PARTIAL_DAY,
+    STOCKOUT_STATUS_NONE,
+    STOCKOUT_STATUS_UNKNOWN,
+}
+
+STOCKOUT_SOURCE_JSON = "JSON_BENCHMARK"
+STOCKOUT_SOURCE_DB = "DB_LEDGER"
+STOCKOUT_SOURCE_MISSING_OVERRIDE = "MISSING_OVERRIDE"
+STOCKOUT_SOURCE_LEGACY = "LEGACY"
+STOCKOUT_SOURCE_UNKNOWN = "UNKNOWN"
+STOCKOUT_SOURCE_MIXED = "MIXED"
+
+STOCKOUT_DEF_JSON = "JSON_SCHEDULE_FULL_AND_MID_DAY"
+STOCKOUT_DEF_DB_FULL_DAY_VN = "FULL_DAY_VN_LEDGER"
+STOCKOUT_DEF_LEGACY = "LEGACY_UNVERIFIED"
+STOCKOUT_DEF_UNKNOWN = "UNKNOWN"
+
+STOCKOUT_POLICY_BLOCK = "block"
+STOCKOUT_POLICY_WARN = "warn"
+
+
+class InsufficientStockoutHistoryError(ValueError):
+    """Ném ra khi lịch sử tồn kho để suy stockout bị thiếu hoặc trộn nguồn dưới chính sách block (#432)."""
+
+    def __init__(self, message: str, quality_summary: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.quality_summary = quality_summary or {}
+
+
+def normalize_stockout_policy(policy: Optional[str], default: str = STOCKOUT_POLICY_BLOCK) -> str:
+    """Chuẩn hóa chính sách xử lý thiếu lịch sử stockout ('block' hoặc 'warn')."""
+    raw = (policy if policy is not None else default).strip().lower()
+    if raw not in (STOCKOUT_POLICY_BLOCK, STOCKOUT_POLICY_WARN):
+        raise ValueError(f"Chính sách stockout không hợp lệ: '{policy}'. Chỉ chấp nhận 'block' hoặc 'warn'.")
+    return raw
+
+
+def _resolve_stockout_definition(stockout_source: str) -> str:
+    if stockout_source == STOCKOUT_SOURCE_JSON:
+        return STOCKOUT_DEF_JSON
+    if stockout_source == STOCKOUT_SOURCE_DB:
+        return STOCKOUT_DEF_DB_FULL_DAY_VN
+    if stockout_source == STOCKOUT_SOURCE_LEGACY:
+        return STOCKOUT_DEF_LEGACY
+    return STOCKOUT_DEF_UNKNOWN
+
+
+def assess_daily_sales_stockout_quality(
+    df_daily: pd.DataFrame,
+    default_source: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Đánh giá độ phủ lịch sử stockout, provenance nguồn và cảnh báo chất lượng dữ liệu (#432)."""
+    total_rows = int(len(df_daily))
+    warnings: List[str] = []
+
+    if total_rows == 0:
+        src = default_source or STOCKOUT_SOURCE_UNKNOWN
+        return {
+            "total_rows": 0,
+            "stockout_source": src,
+            "stockout_definition": _resolve_stockout_definition(src),
+            "full_day_count": 0,
+            "partial_day_count": 0,
+            "in_stock_count": 0,
+            "unknown_count": 0,
+            "known_count": 0,
+            "coverage_ratio": 1.0,
+            "data_quality_status": "COMPLETE",
+            "warnings": warnings,
+        }
+
+    # Xác định provenance nguồn stockout
+    if "stockout_source" in df_daily.columns:
+        raw_sources = {
+            str(val).strip()
+            for val in df_daily["stockout_source"].dropna().unique()
+            if str(val).strip()
+        }
+    else:
+        raw_sources = {default_source} if default_source else {STOCKOUT_SOURCE_LEGACY}
+
+    if len(raw_sources) > 1:
+        resolved_source = STOCKOUT_SOURCE_MIXED
+        warnings.append(
+            f"Phát hiện trộn nhiều nguồn stockout trong cùng tập dữ liệu ({sorted(raw_sources)}); "
+            "không được so sánh hoặc trộn nguồn JSON benchmark và DB ledger mà không giải thích."
+        )
+    elif len(raw_sources) == 1:
+        resolved_source = next(iter(raw_sources))
+    else:
+        resolved_source = default_source or STOCKOUT_SOURCE_UNKNOWN
+
+    has_status_col = "stockout_status" in df_daily.columns
+
+    # Dữ liệu cũ thiếu metadata/cột provenance: giữ dấu LEGACY, tuyệt đối không suy false thành NONE hay COMPLETE
+    if not has_status_col or resolved_source == STOCKOUT_SOURCE_LEGACY:
+        if "stockout" in df_daily.columns:
+            stock_series = df_daily["stockout"]
+            true_count = int((stock_series == True).fillna(False).sum())
+        else:
+            true_count = 0
+        unverified_count = max(0, total_rows - true_count)
+        coverage_ratio = round(true_count / total_rows, 6) if total_rows > 0 else 0.0
+        if resolved_source != STOCKOUT_SOURCE_MIXED:
+            resolved_source = STOCKOUT_SOURCE_LEGACY
+            quality_status = "LEGACY_UNVERIFIED"
+        else:
+            quality_status = "MIXED_SOURCE"
+        warnings.append(
+            f"Dữ liệu legacy thiếu metadata stockout_status/stockout_source: "
+            f"{unverified_count:,}/{total_rows:,} ô stockout=False/NULL cũ không đủ bằng chứng để suy ra NONE (còn hàng) "
+            "và không được đánh dấu COMPLETE."
+        )
+        return {
+            "total_rows": total_rows,
+            "stockout_source": resolved_source,
+            "stockout_definition": _resolve_stockout_definition(resolved_source),
+            "full_day_count": true_count,
+            "partial_day_count": 0,
+            "in_stock_count": 0,
+            "unknown_count": unverified_count,
+            "known_count": true_count,
+            "coverage_ratio": coverage_ratio,
+            "data_quality_status": quality_status,
+            "warnings": warnings,
+        }
+
+    # Đếm phân bố trạng thái stockout khi đã có stockout_status
+    statuses = df_daily["stockout_status"].fillna(STOCKOUT_STATUS_UNKNOWN).astype(str)
+    if "stockout" in df_daily.columns:
+        # Nếu cột stockout là NULL/NA mà status không phải UNKNOWN vẫn coi là UNKNOWN để bảo toàn tính nhất quán
+        na_mask = df_daily["stockout"].isna()
+        if bool(na_mask.any()):
+            statuses = statuses.where(~na_mask, STOCKOUT_STATUS_UNKNOWN)
+
+    counts = statuses.value_counts().to_dict()
+    full_day_count = int(counts.get(STOCKOUT_STATUS_FULL_DAY, 0))
+    partial_day_count = int(counts.get(STOCKOUT_STATUS_PARTIAL_DAY, 0))
+    in_stock_count = int(counts.get(STOCKOUT_STATUS_NONE, 0))
+    unknown_count = int(counts.get(STOCKOUT_STATUS_UNKNOWN, 0))
+    known_count = max(0, total_rows - unknown_count)
+    coverage_ratio = round(known_count / total_rows, 6) if total_rows > 0 else 1.0
+
+    if resolved_source == STOCKOUT_SOURCE_MIXED:
+        quality_status = "MIXED_SOURCE"
+    elif resolved_source == STOCKOUT_SOURCE_MISSING_OVERRIDE:
+        quality_status = "MISSING_HISTORY"
+        warnings.append(
+            "Thiếu file lịch stockout và đang chạy với --allow-missing-stockout: "
+            f"{total_rows:,} ô bị gán UNKNOWN (không có nhãn stockout tin cậy)."
+        )
+    elif unknown_count == total_rows and total_rows > 0:
+        quality_status = "MISSING_HISTORY"
+        warnings.append(
+            f"Thiếu hoàn toàn lịch sử tồn kho từ nguồn '{resolved_source}': "
+            f"{unknown_count:,}/{total_rows:,} ô (100.00%) là UNKNOWN; "
+            "không được diễn giải kết quả này là 0 stockout hay dữ liệu đầy đủ."
+        )
+    elif unknown_count > 0:
+        quality_status = "PARTIAL_HISTORY"
+        warnings.append(
+            f"Lịch sử tồn kho từ nguồn '{resolved_source}' chưa phủ đủ kỳ: "
+            f"{unknown_count:,}/{total_rows:,} ô là UNKNOWN (độ phủ {coverage_ratio * 100:.2f}%)."
+        )
+    else:
+        quality_status = "COMPLETE"
+
+    return {
+        "total_rows": total_rows,
+        "stockout_source": resolved_source,
+        "stockout_definition": _resolve_stockout_definition(resolved_source),
+        "full_day_count": full_day_count,
+        "partial_day_count": partial_day_count,
+        "in_stock_count": in_stock_count,
+        "unknown_count": unknown_count,
+        "known_count": known_count,
+        "coverage_ratio": coverage_ratio,
+        "data_quality_status": quality_status,
+        "warnings": warnings,
+    }
 
 
 # ==============================================================================
@@ -58,6 +249,200 @@ def _ensure_vn_timezone(series: pd.Series) -> pd.Series:
     return ts
 
 
+def _extract_available_after(df: pd.DataFrame) -> pd.Series:
+    """Tính số dư khả dụng (on_hand_after - reserved_after) từ DataFrame sổ kho."""
+    if "available_after" in df.columns:
+        return df["available_after"].astype(np.int64)
+    return (df["on_hand_after"].astype(np.int64) - df["reserved_after"].astype(np.int64))
+
+
+def _classify_day_intervals(
+    day_start: datetime,
+    day_end: datetime,
+    init_avail: int,
+    txs: Sequence[Tuple[datetime, int]],
+) -> Tuple[str, bool, int]:
+    """Phân loại trạng thái stockout cả ngày VN theo tổng thời lượng khả dụng > 0 vs <= 0."""
+    curr_avail = init_avail
+    curr_time = day_start
+    zero_seconds = 0.0
+    pos_seconds = 0.0
+
+    for tx_ts, tx_avail in txs:
+        dt_sec = (tx_ts - curr_time).total_seconds()
+        if dt_sec > 0.0:
+            if curr_avail <= 0:
+                zero_seconds += dt_sec
+            else:
+                pos_seconds += dt_sec
+        curr_avail = tx_avail
+        curr_time = tx_ts
+
+    tail_sec = (day_end - curr_time).total_seconds()
+    if tail_sec > 0.0:
+        if curr_avail <= 0:
+            zero_seconds += tail_sec
+        else:
+            pos_seconds += tail_sec
+
+    if pos_seconds <= 0.0 and zero_seconds > 0.0:
+        return STOCKOUT_STATUS_FULL_DAY, True, curr_avail
+    if zero_seconds <= 0.0 and pos_seconds > 0.0:
+        return STOCKOUT_STATUS_NONE, False, curr_avail
+    return STOCKOUT_STATUS_PARTIAL_DAY, False, curr_avail
+
+
+def compute_daily_stockout_from_ledger(
+    branch_ids: Sequence[int],
+    product_ids: Sequence[int],
+    start_date: date,
+    end_date: date,
+    df_opening: Optional[pd.DataFrame] = None,
+    df_transactions: Optional[pd.DataFrame] = None,
+) -> pd.DataFrame:
+    """Suy trạng thái hết hàng theo ngày lịch Việt Nam (00:00..24:00 Asia/Ho_Chi_Minh) từ sổ kho (#432).
+
+    Quy tắc:
+    1. Số dư mở đầu (opening balance) tại mốc start_ts = start_date 00:00:00+07 xác định từ
+       giao dịch mới nhất có created_at <= start_ts (sắp theo created_at DESC, id DESC).
+    2. Trong ngày [day_start, day_end), giao dịch được sắp xác định theo (created_at ASC, id ASC).
+    3. Nếu đã có số dư mở đầu ngày:
+       - Ngày không có giao dịch dùng carry-forward từ cuối ngày hôm trước.
+       - Chỉ gán FULL_DAY (stockout=True) khi tổng thời lượng có available > 0 bằng 0
+         (tức khả dụng <= 0 xuyên suốt cả ngày VN theo BA §9).
+       - Nếu có cả khoảng <= 0 và khoảng > 0 trong ngày -> PARTIAL_DAY (stockout=False).
+       - Nếu cả ngày > 0 -> NONE (stockout=False).
+    4. Nếu chưa có số dư mở đầu tại day_start (thiếu lịch sử trước khi có giao dịch đầu tiên > day_start):
+       - Ngày đó là UNKNOWN (không âm thầm gán thành False); từ ngày kế tiếp áp dụng carry-forward.
+    """
+    columns = ["sale_date", "branch_id", "product_id", "stockout_status", "stockout"]
+    if start_date > end_date:
+        return pd.DataFrame(columns=columns)
+
+    active_branches = {int(b) for b in branch_ids}
+    active_products = {int(p) for p in product_ids}
+    if not active_branches or not active_products:
+        return pd.DataFrame(columns=columns)
+
+    start_ts = datetime.combine(start_date, time.min, tzinfo=TIMEZONE_VN)
+    end_ts = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=TIMEZONE_VN)
+
+    opening_frames: List[pd.DataFrame] = []
+    if df_opening is not None and not df_opening.empty:
+        op = df_opening.copy()
+        op["branch_id"] = op["branch_id"].astype(np.int64)
+        op["product_id"] = op["product_id"].astype(np.int64)
+        op = op[op["branch_id"].isin(active_branches) & op["product_id"].isin(active_products)]
+        if not op.empty:
+            op["_avail"] = _extract_available_after(op)
+            op["_ts_vn"] = _ensure_vn_timezone(op["created_at"]) if "created_at" in op.columns else start_ts
+            op = op[op["_ts_vn"] <= start_ts]
+            if not op.empty:
+                op["_tx_id"] = op["id"].astype(np.int64) if "id" in op.columns else np.arange(len(op), dtype=np.int64)
+                op["_has_id"] = "id" in op.columns
+                opening_frames.append(op[["branch_id", "product_id", "_ts_vn", "_tx_id", "_avail", "_has_id"]])
+
+    tx_by_pair_day: Dict[Tuple[int, int], Dict[date, List[Tuple[datetime, int]]]] = {}
+    if df_transactions is not None and not df_transactions.empty:
+        tx = df_transactions.copy()
+        tx["branch_id"] = tx["branch_id"].astype(np.int64)
+        tx["product_id"] = tx["product_id"].astype(np.int64)
+        tx = tx[tx["branch_id"].isin(active_branches) & tx["product_id"].isin(active_products)]
+        if not tx.empty:
+            tx["_avail"] = _extract_available_after(tx)
+            tx["_ts_vn"] = _ensure_vn_timezone(tx["created_at"])
+            tx["_tx_id"] = tx["id"].astype(np.int64) if "id" in tx.columns else np.arange(len(tx), dtype=np.int64)
+            tx["_has_id"] = "id" in tx.columns
+
+            # Giao dịch <= start_ts (bao gồm đúng 00:00:00+07 ngày start_date) chỉ tính vào opening 1 lần
+            pre_tx = tx[tx["_ts_vn"] <= start_ts]
+            if not pre_tx.empty:
+                opening_frames.append(pre_tx[["branch_id", "product_id", "_ts_vn", "_tx_id", "_avail", "_has_id"]])
+
+            win_tx = tx[(tx["_ts_vn"] > start_ts) & (tx["_ts_vn"] < end_ts)]
+            if not win_tx.empty:
+                win_tx = win_tx.sort_values(["branch_id", "product_id", "_ts_vn", "_tx_id"], kind="mergesort")
+                win_tx["_sale_date"] = win_tx["_ts_vn"].dt.date
+                for b_id, p_id, s_date, ts_val, avail in zip(
+                    win_tx["branch_id"],
+                    win_tx["product_id"],
+                    win_tx["_sale_date"],
+                    win_tx["_ts_vn"].tolist(),
+                    win_tx["_avail"],
+                ):
+                    pair = (int(b_id), int(p_id))
+                    pair_days = tx_by_pair_day.setdefault(pair, {})
+                    pair_days.setdefault(s_date, []).append((ts_val, int(avail)))
+
+    opening_map: Dict[Tuple[int, int], int] = {}
+    if opening_frames:
+        op_all = pd.concat(opening_frames, ignore_index=True)
+        op_all = op_all.sort_values(["branch_id", "product_id", "_ts_vn", "_tx_id"], kind="mergesort")
+        op_all = op_all.drop_duplicates(subset=["branch_id", "product_id"], keep="last")
+        for b_id, p_id, avail in zip(op_all["branch_id"], op_all["product_id"], op_all["_avail"]):
+            opening_map[(int(b_id), int(p_id))] = int(avail)
+
+    all_pairs = sorted(set(opening_map.keys()) | set(tx_by_pair_day.keys()))
+    if not all_pairs:
+        return pd.DataFrame(columns=columns)
+
+    delta_days = (end_date - start_date).days
+    date_list = [start_date + timedelta(days=i) for i in range(delta_days + 1)]
+    day_bounds = [
+        (
+            d,
+            datetime.combine(d, time.min, tzinfo=TIMEZONE_VN),
+            datetime.combine(d + timedelta(days=1), time.min, tzinfo=TIMEZONE_VN),
+        )
+        for d in date_list
+    ]
+
+    records: List[Tuple[date, int, int, str, Optional[bool]]] = []
+    for pair in all_pairs:
+        b_id, p_id = pair
+        carry_avail: Optional[int] = opening_map.get(pair)
+        pair_days = tx_by_pair_day.get(pair, {})
+
+        for d, day_start, day_end in day_bounds:
+            day_txs = pair_days.get(d)
+
+            if carry_avail is None:
+                if not day_txs:
+                    # Chưa có bất kỳ giao dịch/opening nào tính tới ngày d -> UNKNOWN
+                    continue
+
+                first_ts, first_avail = day_txs[0]
+                if first_ts > day_start:
+                    # Thiếu opening đầu ngày trước giao dịch đầu tiên -> ngày d là UNKNOWN (stockout=None),
+                    # nhưng cập nhật carry_avail cuối ngày d cho các ngày d+1 trở đi.
+                    records.append((d, b_id, p_id, STOCKOUT_STATUS_UNKNOWN, None))
+                    carry_avail = day_txs[-1][1]
+                    continue
+
+                status_str, is_stk, carry_avail = _classify_day_intervals(
+                    day_start, day_end, first_avail, day_txs[1:]
+                )
+                records.append((d, b_id, p_id, status_str, is_stk))
+                continue
+
+            if not day_txs:
+                # Ngày không có giao dịch: carry-forward nguyên trạng từ ngày hôm trước
+                is_stk = carry_avail <= 0
+                status_str = STOCKOUT_STATUS_FULL_DAY if is_stk else STOCKOUT_STATUS_NONE
+                records.append((d, b_id, p_id, status_str, is_stk))
+                continue
+
+            status_str, is_stk, carry_avail = _classify_day_intervals(
+                day_start, day_end, carry_avail, day_txs
+            )
+            records.append((d, b_id, p_id, status_str, is_stk))
+
+    if not records:
+        return pd.DataFrame(columns=columns)
+
+    return pd.DataFrame.from_records(records, columns=columns)
+
+
 def build_daily_sales(
     df_orders: pd.DataFrame,
     df_order_items: pd.DataFrame,
@@ -71,6 +456,7 @@ def build_daily_sales(
     stockout_schedule_data: Any,
     start_date: date,
     end_date: date,
+    stockout_source: Optional[str] = None,
 ) -> pd.DataFrame:
     """Hàm thuần tổng hợp dữ liệu bảng daily_sales (Vectorized - Không truy cập DB).
 
@@ -261,21 +647,76 @@ def build_daily_sales(
                 df_promo_agg["promo_flag"] = True
 
     # -------------------------------------------------------------------------
-    # 6. VECTORIZED XỬ LÝ STOCKOUT (HẾT HÀNG)
+    # 6. VECTORIZED XỬ LÝ STOCKOUT (HẾT HÀNG) & PROVENANCE (#432)
     # -------------------------------------------------------------------------
-    df_stockout_agg = pd.DataFrame(columns=["sale_date", "branch_id", "product_id", "stockout"])
+    df_stockout_agg = pd.DataFrame(columns=["sale_date", "branch_id", "product_id", "stockout_status", "stockout"])
     stockout_records = []
     sku_to_id_map = (
         active_products.set_index("sku")["id"].to_dict()
         if "sku" in active_products.columns
         else {}
     )
+    is_ledger_mode = False
+    resolved_stockout_source = stockout_source
 
-    if isinstance(stockout_schedule_data, set):
+    if isinstance(stockout_schedule_data, dict) and stockout_schedule_data.get("kind") in (
+        "ledger_status_df",
+        "ledger_raw",
+    ):
+        is_ledger_mode = True
+        resolved_stockout_source = stockout_schedule_data.get("source") or stockout_source or STOCKOUT_SOURCE_DB
+        if stockout_schedule_data.get("kind") == "ledger_raw":
+            df_stockout_agg = compute_daily_stockout_from_ledger(
+                branch_ids=branch_ids,
+                product_ids=product_ids,
+                start_date=start_date,
+                end_date=end_date,
+                df_opening=stockout_schedule_data.get("df_opening"),
+                df_transactions=stockout_schedule_data.get("df_transactions"),
+            )
+        else:
+            df_ledger = stockout_schedule_data.get("df_status")
+            if isinstance(df_ledger, pd.DataFrame) and not df_ledger.empty:
+                df_stockout_agg = df_ledger[
+                    ["sale_date", "branch_id", "product_id", "stockout_status", "stockout"]
+                ].copy()
+                if pd.api.types.is_datetime64_any_dtype(df_stockout_agg["sale_date"]):
+                    df_stockout_agg["sale_date"] = df_stockout_agg["sale_date"].dt.date
+                df_stockout_agg["branch_id"] = df_stockout_agg["branch_id"].astype(np.int64)
+                df_stockout_agg["product_id"] = df_stockout_agg["product_id"].astype(np.int64)
+                df_stockout_agg = df_stockout_agg.drop_duplicates(
+                    subset=["sale_date", "branch_id", "product_id"], keep="last"
+                )
+    elif isinstance(stockout_schedule_data, pd.DataFrame):
+        if stockout_source == STOCKOUT_SOURCE_DB:
+            is_ledger_mode = True
+        resolved_stockout_source = stockout_source or STOCKOUT_SOURCE_JSON
+        if not stockout_schedule_data.empty:
+            df_stockout_agg = stockout_schedule_data[
+                ["sale_date", "branch_id", "product_id", "stockout_status", "stockout"]
+            ].copy()
+            if pd.api.types.is_datetime64_any_dtype(df_stockout_agg["sale_date"]):
+                df_stockout_agg["sale_date"] = df_stockout_agg["sale_date"].dt.date
+            df_stockout_agg["branch_id"] = df_stockout_agg["branch_id"].astype(np.int64)
+            df_stockout_agg["product_id"] = df_stockout_agg["product_id"].astype(np.int64)
+            df_stockout_agg = df_stockout_agg.drop_duplicates(
+                subset=["sale_date", "branch_id", "product_id"], keep="last"
+            )
+    elif isinstance(stockout_schedule_data, set):
+        if stockout_source == STOCKOUT_SOURCE_DB:
+            is_ledger_mode = True
+        resolved_stockout_source = stockout_source or STOCKOUT_SOURCE_JSON
         for d_val, b_id, p_id in stockout_schedule_data:
             if start_date <= d_val <= end_date:
-                stockout_records.append({"sale_date": d_val, "branch_id": b_id, "product_id": p_id, "stockout": True})
+                stockout_records.append({
+                    "sale_date": d_val,
+                    "branch_id": int(b_id),
+                    "product_id": int(p_id),
+                    "stockout_status": STOCKOUT_STATUS_FULL_DAY,
+                    "stockout": True,
+                })
     elif isinstance(stockout_schedule_data, list):
+        resolved_stockout_source = stockout_source or STOCKOUT_SOURCE_JSON
         for item in stockout_schedule_data:
             d_val = item.get("date")
             if d_val is None:
@@ -287,15 +728,27 @@ def build_daily_sales(
                 if p_id is None and "sku" in item:
                     p_id = sku_to_id_map.get(item["sku"])
                 if p_id is not None:
+                    mode_raw = str(item.get("mode", "FULL_DAY")).strip().upper()
+                    stk_status = (
+                        STOCKOUT_STATUS_PARTIAL_DAY
+                        if mode_raw in ("MID_DAY", "PARTIAL_DAY")
+                        else STOCKOUT_STATUS_FULL_DAY
+                    )
                     stockout_records.append({
                         "sale_date": d_val,
                         "branch_id": int(item["branch_id"]),
                         "product_id": int(p_id),
+                        "stockout_status": stk_status,
                         "stockout": True,
                     })
 
+    if resolved_stockout_source is None:
+        resolved_stockout_source = STOCKOUT_SOURCE_DB if is_ledger_mode else STOCKOUT_SOURCE_JSON
+
     if stockout_records:
-        df_stockout_agg = pd.DataFrame(stockout_records).drop_duplicates(subset=["sale_date", "branch_id", "product_id"])
+        df_stockout_agg = pd.DataFrame(stockout_records).drop_duplicates(
+            subset=["sale_date", "branch_id", "product_id"]
+        )
 
     # -------------------------------------------------------------------------
     # 7. GHÉP TOÀN BỘ VÀO KHUNG CƠ SỞ (VECTORIZED LEFT MERGE)
@@ -331,12 +784,22 @@ def build_daily_sales(
     df_base["promo_flag"] = df_base["promo_flag"].fillna(False).astype(bool)
     df_base["promo_discount_pct"] = df_base["promo_discount_pct"].fillna(0.0).round(2).astype(np.float64)
 
-    # Merge Stockouts
+    # Merge Stockouts & giữ rõ trạng thái UNKNOWN (boolean nullable -> pd.NA) khi thiếu lịch sử
+    use_nullable_unknown = bool(is_ledger_mode or resolved_stockout_source == STOCKOUT_SOURCE_MISSING_OVERRIDE)
+    default_unmatched_status = STOCKOUT_STATUS_UNKNOWN if use_nullable_unknown else STOCKOUT_STATUS_NONE
     if not df_stockout_agg.empty:
         df_base = df_base.merge(df_stockout_agg, on=["sale_date", "branch_id", "product_id"], how="left")
+        df_base["stockout_status"] = df_base["stockout_status"].fillna(default_unmatched_status).astype(str)
     else:
-        df_base["stockout"] = False
-    df_base["stockout"] = df_base["stockout"].fillna(False).astype(bool)
+        df_base["stockout"] = pd.NA if use_nullable_unknown else False
+        df_base["stockout_status"] = default_unmatched_status
+
+    if use_nullable_unknown:
+        df_base["stockout"] = df_base["stockout"].astype("boolean")
+        df_base.loc[df_base["stockout_status"] == STOCKOUT_STATUS_UNKNOWN, "stockout"] = pd.NA
+    else:
+        df_base["stockout"] = df_base["stockout"].fillna(False).astype(bool)
+    df_base["stockout_source"] = resolved_stockout_source
 
     # Sắp xếp và chọn đúng thứ tự cột
     column_order = [
@@ -350,6 +813,8 @@ def build_daily_sales(
         "promo_flag",
         "promo_discount_pct",
         "stockout",
+        "stockout_status",
+        "stockout_source",
     ]
     df_result = df_base[column_order].sort_values(by=["sale_date", "branch_id", "product_id"]).reset_index(drop=True)
 
@@ -382,10 +847,9 @@ class StockoutScheduleProvider:
                     "Mô hình dự báo cần cờ stockout chính xác để tránh coi ngày hết hàng là không có nhu cầu. "
                     "Hãy sinh dữ liệu demo hoặc truyền cờ --allow-missing-stockout để tiếp tục."
                 )
-            import logging
-            logging.getLogger(__name__).warning(
+            logger.warning(
                 f"[CẢNH BÁO] Không tìm thấy file lịch stockout tại '{json_path}'. "
-                "Tiếp tục chạy với cờ stockout=False toàn bộ do bật --allow-missing-stockout."
+                "Đánh dấu stockout_status=UNKNOWN (cờ stockout DB=False) do bật --allow-missing-stockout."
             )
             return []
         with open(json_path, "r", encoding="utf-8") as f:
@@ -393,30 +857,107 @@ class StockoutScheduleProvider:
 
 
 class InventoryTransactionStockoutProvider:
-    """Provider suy cờ stockout từ bảng inventory_transaction trong PostgreSQL.
-    
-    Một cặp (ngày, chi nhánh, sản phẩm) được coi là stockout nếu trong ngày đó
-    có giao dịch kho mà tồn khả dụng (on_hand_after - reserved_after) <= 0.
-    """
+    """Provider suy cờ stockout cả ngày VN từ bảng inventory_transaction trong PostgreSQL (#432)."""
+
+    @staticmethod
+    def load_ledger_daily_statuses(
+        conn: Any,
+        start_date: date,
+        end_date: date,
+        branch_ids: Optional[Sequence[int]] = None,
+        product_ids: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        """Đọc opening balance tại start_ts và chuỗi giao dịch trong [start_ts, end_ts) từ PostgreSQL."""
+        start_ts = datetime.combine(start_date, time.min, tzinfo=TIMEZONE_VN)
+        end_ts = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=TIMEZONE_VN)
+
+        df_opening = _read_sql_df(
+            """
+            SELECT DISTINCT ON (branch_id, product_id)
+                id,
+                branch_id,
+                product_id,
+                (on_hand_after - reserved_after) AS available_after,
+                created_at
+            FROM inventory_transaction
+            WHERE created_at <= %s
+            ORDER BY branch_id, product_id, created_at DESC, id DESC;
+            """,
+            conn,
+            (start_ts,),
+        )
+        df_transactions = _read_sql_df(
+            """
+            SELECT
+                id,
+                branch_id,
+                product_id,
+                (on_hand_after - reserved_after) AS available_after,
+                created_at
+            FROM inventory_transaction
+            WHERE created_at > %s AND created_at < %s
+            ORDER BY branch_id, product_id, created_at ASC, id ASC;
+            """,
+            conn,
+            (start_ts, end_ts),
+        )
+
+        if branch_ids is not None and product_ids is not None:
+            df_status = compute_daily_stockout_from_ledger(
+                branch_ids=branch_ids,
+                product_ids=product_ids,
+                start_date=start_date,
+                end_date=end_date,
+                df_opening=df_opening,
+                df_transactions=df_transactions,
+            )
+            return {
+                "kind": "ledger_status_df",
+                "source": STOCKOUT_SOURCE_DB,
+                "df_status": df_status,
+                "opening_row_count": int(len(df_opening)),
+                "in_window_tx_count": int(len(df_transactions)),
+            }
+
+        return {
+            "kind": "ledger_raw",
+            "source": STOCKOUT_SOURCE_DB,
+            "df_opening": df_opening,
+            "df_transactions": df_transactions,
+            "opening_row_count": int(len(df_opening)),
+            "in_window_tx_count": int(len(df_transactions)),
+        }
 
     @staticmethod
     def load_schedule_from_db(conn: Any, start_date: date, end_date: date) -> Set[Tuple[date, int, int]]:
-        start_ts = datetime.combine(start_date, time.min, tzinfo=TIMEZONE_VN)
-        end_ts = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=TIMEZONE_VN)
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT DISTINCT
-                    (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS sale_date,
-                    branch_id,
-                    product_id
-                FROM inventory_transaction
-                WHERE (on_hand_after - reserved_after) <= 0
-                  AND created_at >= %s AND created_at < %s;
-                """,
-                (start_ts, end_ts),
-            )
-            return {(row[0], int(row[1]), int(row[2])) for row in cur.fetchall()}
+        """Trả tập (sale_date, branch_id, product_id) hết hàng cả ngày VN để tương thích API cũ."""
+        payload = InventoryTransactionStockoutProvider.load_ledger_daily_statuses(conn, start_date, end_date)
+        df_opening = payload["df_opening"]
+        df_transactions = payload["df_transactions"]
+
+        pair_branches: Set[int] = set()
+        pair_products: Set[int] = set()
+        for df_part in (df_opening, df_transactions):
+            if df_part is not None and not df_part.empty:
+                pair_branches.update(int(b) for b in df_part["branch_id"].unique())
+                pair_products.update(int(p) for p in df_part["product_id"].unique())
+
+        if not pair_branches or not pair_products:
+            return set()
+
+        df_status = compute_daily_stockout_from_ledger(
+            branch_ids=sorted(pair_branches),
+            product_ids=sorted(pair_products),
+            start_date=start_date,
+            end_date=end_date,
+            df_opening=df_opening,
+            df_transactions=df_transactions,
+        )
+        full_days = df_status[df_status["stockout_status"] == STOCKOUT_STATUS_FULL_DAY]
+        return {
+            (r_date, int(b_id), int(p_id))
+            for r_date, b_id, p_id in zip(full_days["sale_date"], full_days["branch_id"], full_days["product_id"])
+        }
 
 
 # ==============================================================================
@@ -435,6 +976,39 @@ def _read_sql_df(sql: str, conn: Any, params: Optional[Any] = None) -> pd.DataFr
         return pd.DataFrame(records, columns=columns)
 
 
+def get_daily_sales_schema_capabilities(conn: Any) -> Dict[str, bool]:
+    """Kiểm tra schema bảng daily_sales có cột mở rộng (stockout_status, stockout_source, nullable stockout) hay chưa."""
+    caps = {
+        "has_stockout_status": False,
+        "has_stockout_source": False,
+        "stockout_nullable": False,
+    }
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT column_name, is_nullable
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'daily_sales'
+                  AND column_name IN ('stockout', 'stockout_status', 'stockout_source');
+                """
+            )
+            rows = cur.fetchall()
+            if not isinstance(rows, (list, tuple)):
+                return caps
+            for col_name, is_nullable in rows:
+                if col_name == "stockout":
+                    caps["stockout_nullable"] = str(is_nullable).upper() == "YES"
+                elif col_name == "stockout_status":
+                    caps["has_stockout_status"] = True
+                elif col_name == "stockout_source":
+                    caps["has_stockout_source"] = True
+    except Exception:
+        return caps
+    return caps
+
+
 class DailySalesPipeline:
     """Lớp quản lý trích xuất dữ liệu, tổng hợp và nạp bảng daily_sales (Idempotent)."""
 
@@ -443,10 +1017,16 @@ class DailySalesPipeline:
         stockout_provider: Any = StockoutScheduleProvider,
         allow_missing_stockout: bool = False,
         stockout_source: str = "json",
+        stockout_policy: Optional[str] = None,
     ):
         self.stockout_provider = stockout_provider
         self.allow_missing_stockout = allow_missing_stockout
         self.stockout_source = stockout_source
+        env_policy = os.environ.get("FORECAST_STOCKOUT_HISTORY_POLICY")
+        self.stockout_policy = normalize_stockout_policy(
+            stockout_policy if stockout_policy is not None else env_policy,
+            default=STOCKOUT_POLICY_BLOCK,
+        )
 
     def fetch_raw_data_from_db(self, conn, start_date: date, end_date: date) -> Dict[str, pd.DataFrame]:
         """Trích xuất dữ liệu thô từ PostgreSQL bằng câu lệnh SELECT tham số hóa (chống SQL Injection).
@@ -576,72 +1156,155 @@ class DailySalesPipeline:
         if df_daily_sales.empty:
             return 0
 
+        caps = get_daily_sales_schema_capabilities(conn)
+        use_extended = caps["has_stockout_status"] and caps["has_stockout_source"]
+        allow_null_stockout = use_extended and caps["stockout_nullable"]
+
+        has_unknown_na = bool(df_daily_sales["stockout"].isna().any()) if "stockout" in df_daily_sales.columns else False
+        if has_unknown_na and not allow_null_stockout:
+            logger.warning(
+                "Bảng daily_sales trên DB hiện tại chưa có cột stockout nullable/provenance; "
+                "tạm ghi false cho các ô UNKNOWN (khuyến nghị nâng cấp schema khi Lead/Backend áp dụng migration)."
+            )
+
         # Chuẩn bị buffer CSV trong bộ nhớ
         csv_buffer = io.StringIO()
+        has_status_col = "stockout_status" in df_daily_sales.columns
+        has_source_col = "stockout_source" in df_daily_sales.columns
+
         for _, row in df_daily_sales.iterrows():
             d_str = row["sale_date"].isoformat() if isinstance(row["sale_date"], date) else str(row["sale_date"])
             p_flag_str = "true" if row["promo_flag"] else "false"
-            stk_str = "true" if row["stockout"] else "false"
-            csv_buffer.write(
-                f"{d_str},{row['branch_id']},{row['product_id']},{row['qty_sold']},{row['qty_returned']},"
-                f"{row['qty_net']},{row['revenue']},{p_flag_str},{row['promo_discount_pct']:.2f},{stk_str}\n"
-            )
+            raw_stk = row["stockout"]
+            if pd.isna(raw_stk):
+                stk_str = "" if allow_null_stockout else "false"
+            else:
+                stk_str = "true" if bool(raw_stk) else "false"
+
+            if use_extended:
+                status_val = str(row["stockout_status"]) if has_status_col and not pd.isna(row["stockout_status"]) else STOCKOUT_STATUS_UNKNOWN
+                source_val = str(row["stockout_source"]) if has_source_col and not pd.isna(row["stockout_source"]) else STOCKOUT_SOURCE_UNKNOWN
+                csv_buffer.write(
+                    f"{d_str},{row['branch_id']},{row['product_id']},{row['qty_sold']},{row['qty_returned']},"
+                    f"{row['qty_net']},{row['revenue']},{p_flag_str},{row['promo_discount_pct']:.2f},{stk_str},"
+                    f"{status_val},{source_val}\n"
+                )
+            else:
+                csv_buffer.write(
+                    f"{d_str},{row['branch_id']},{row['product_id']},{row['qty_sold']},{row['qty_returned']},"
+                    f"{row['qty_net']},{row['revenue']},{p_flag_str},{row['promo_discount_pct']:.2f},{stk_str}\n"
+                )
         csv_buffer.seek(0)
 
         with conn.cursor() as cur:
-            # 1. Tạo bảng tạm trong phiên (tự xóa khi commit transaction)
-            cur.execute(
-                """
-                CREATE TEMP TABLE stage_daily_sales (
-                    sale_date DATE NOT NULL,
-                    branch_id BIGINT NOT NULL,
-                    product_id BIGINT NOT NULL,
-                    qty_sold INT NOT NULL,
-                    qty_returned INT NOT NULL,
-                    qty_net INT NOT NULL,
-                    revenue BIGINT NOT NULL,
-                    promo_flag BOOLEAN NOT NULL,
-                    promo_discount_pct NUMERIC(5,2) NOT NULL,
-                    stockout BOOLEAN NOT NULL
-                ) ON COMMIT DROP;
-                """
-            )
-
-            # 2. Nạp dữ liệu nhanh qua copy trong psycopg 3
-            with cur.copy(
-                """
-                COPY stage_daily_sales (
-                    sale_date, branch_id, product_id,
-                    qty_sold, qty_returned, qty_net, revenue,
-                    promo_flag, promo_discount_pct, stockout
-                ) FROM STDIN WITH (FORMAT csv, HEADER false);
-                """
-            ) as copy:
-                copy.write(csv_buffer.getvalue())
-
-            # 3. Chèn hoặc cập nhật (Upsert) vào bảng daily_sales chính thức
-            cur.execute(
-                """
-                INSERT INTO daily_sales (
-                    sale_date, branch_id, product_id,
-                    qty_sold, qty_returned, qty_net, revenue,
-                    promo_flag, promo_discount_pct, stockout
+            if use_extended:
+                null_clause = "" if allow_null_stockout else " NOT NULL"
+                cur.execute(
+                    f"""
+                    CREATE TEMP TABLE stage_daily_sales (
+                        sale_date DATE NOT NULL,
+                        branch_id BIGINT NOT NULL,
+                        product_id BIGINT NOT NULL,
+                        qty_sold INT NOT NULL,
+                        qty_returned INT NOT NULL,
+                        qty_net INT NOT NULL,
+                        revenue BIGINT NOT NULL,
+                        promo_flag BOOLEAN NOT NULL,
+                        promo_discount_pct NUMERIC(5,2) NOT NULL,
+                        stockout BOOLEAN{null_clause},
+                        stockout_status VARCHAR(16) NOT NULL,
+                        stockout_source VARCHAR(32) NOT NULL
+                    ) ON COMMIT DROP;
+                    """
                 )
-                SELECT
-                    sale_date, branch_id, product_id,
-                    qty_sold, qty_returned, qty_net, revenue,
-                    promo_flag, promo_discount_pct, stockout
-                FROM stage_daily_sales
-                ON CONFLICT (sale_date, branch_id, product_id) DO UPDATE SET
-                    qty_sold = EXCLUDED.qty_sold,
-                    qty_returned = EXCLUDED.qty_returned,
-                    qty_net = EXCLUDED.qty_net,
-                    revenue = EXCLUDED.revenue,
-                    promo_flag = EXCLUDED.promo_flag,
-                    promo_discount_pct = EXCLUDED.promo_discount_pct,
-                    stockout = EXCLUDED.stockout;
-                """
-            )
+                with cur.copy(
+                    """
+                    COPY stage_daily_sales (
+                        sale_date, branch_id, product_id,
+                        qty_sold, qty_returned, qty_net, revenue,
+                        promo_flag, promo_discount_pct, stockout,
+                        stockout_status, stockout_source
+                    ) FROM STDIN WITH (FORMAT csv, HEADER false, NULL '');
+                    """
+                ) as copy:
+                    copy.write(csv_buffer.getvalue())
+
+                cur.execute(
+                    """
+                    INSERT INTO daily_sales (
+                        sale_date, branch_id, product_id,
+                        qty_sold, qty_returned, qty_net, revenue,
+                        promo_flag, promo_discount_pct, stockout,
+                        stockout_status, stockout_source
+                    )
+                    SELECT
+                        sale_date, branch_id, product_id,
+                        qty_sold, qty_returned, qty_net, revenue,
+                        promo_flag, promo_discount_pct, stockout,
+                        stockout_status, stockout_source
+                    FROM stage_daily_sales
+                    ON CONFLICT (sale_date, branch_id, product_id) DO UPDATE SET
+                        qty_sold = EXCLUDED.qty_sold,
+                        qty_returned = EXCLUDED.qty_returned,
+                        qty_net = EXCLUDED.qty_net,
+                        revenue = EXCLUDED.revenue,
+                        promo_flag = EXCLUDED.promo_flag,
+                        promo_discount_pct = EXCLUDED.promo_discount_pct,
+                        stockout = EXCLUDED.stockout,
+                        stockout_status = EXCLUDED.stockout_status,
+                        stockout_source = EXCLUDED.stockout_source;
+                    """
+                )
+            else:
+                cur.execute(
+                    """
+                    CREATE TEMP TABLE stage_daily_sales (
+                        sale_date DATE NOT NULL,
+                        branch_id BIGINT NOT NULL,
+                        product_id BIGINT NOT NULL,
+                        qty_sold INT NOT NULL,
+                        qty_returned INT NOT NULL,
+                        qty_net INT NOT NULL,
+                        revenue BIGINT NOT NULL,
+                        promo_flag BOOLEAN NOT NULL,
+                        promo_discount_pct NUMERIC(5,2) NOT NULL,
+                        stockout BOOLEAN NOT NULL
+                    ) ON COMMIT DROP;
+                    """
+                )
+                with cur.copy(
+                    """
+                    COPY stage_daily_sales (
+                        sale_date, branch_id, product_id,
+                        qty_sold, qty_returned, qty_net, revenue,
+                        promo_flag, promo_discount_pct, stockout
+                    ) FROM STDIN WITH (FORMAT csv, HEADER false);
+                    """
+                ) as copy:
+                    copy.write(csv_buffer.getvalue())
+
+                cur.execute(
+                    """
+                    INSERT INTO daily_sales (
+                        sale_date, branch_id, product_id,
+                        qty_sold, qty_returned, qty_net, revenue,
+                        promo_flag, promo_discount_pct, stockout
+                    )
+                    SELECT
+                        sale_date, branch_id, product_id,
+                        qty_sold, qty_returned, qty_net, revenue,
+                        promo_flag, promo_discount_pct, stockout
+                    FROM stage_daily_sales
+                    ON CONFLICT (sale_date, branch_id, product_id) DO UPDATE SET
+                        qty_sold = EXCLUDED.qty_sold,
+                        qty_returned = EXCLUDED.qty_returned,
+                        qty_net = EXCLUDED.qty_net,
+                        revenue = EXCLUDED.revenue,
+                        promo_flag = EXCLUDED.promo_flag,
+                        promo_discount_pct = EXCLUDED.promo_discount_pct,
+                        stockout = EXCLUDED.stockout;
+                    """
+                )
 
         conn.commit()
         return len(df_daily_sales)
@@ -654,19 +1317,27 @@ class DailySalesPipeline:
         allow_missing_stockout: Optional[bool] = None,
         stockout_source: Optional[str] = None,
         conn: Optional[Any] = None,
+        stockout_policy: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Thực thi toàn bộ quy trình tổng hợp."""
         t_start = time_mod.time()
         allow_missing = self.allow_missing_stockout if allow_missing_stockout is None else allow_missing_stockout
         src = self.stockout_source if stockout_source is None else stockout_source
+        policy = self.stockout_policy if stockout_policy is None else normalize_stockout_policy(stockout_policy)
 
         def _execute_with_conn(active_conn: Any) -> Dict[str, Any]:
             # 1. Trích xuất dữ liệu thô
             raw_data = self.fetch_raw_data_from_db(active_conn, start_date, end_date)
+            explicit_source: Optional[str] = None
 
             # 2. Đọc lịch stockout
             if src == "db":
-                stockout_schedule = InventoryTransactionStockoutProvider.load_schedule_from_db(active_conn, start_date, end_date)
+                stockout_schedule = InventoryTransactionStockoutProvider.load_ledger_daily_statuses(
+                    active_conn,
+                    start_date,
+                    end_date,
+                )
+                explicit_source = STOCKOUT_SOURCE_DB
             elif hasattr(self.stockout_provider, "load_schedule"):
                 import inspect
                 sig = inspect.signature(self.stockout_provider.load_schedule)
@@ -674,10 +1345,21 @@ class DailySalesPipeline:
                     stockout_schedule = self.stockout_provider.load_schedule(allow_missing=allow_missing)
                 else:
                     stockout_schedule = self.stockout_provider.load_schedule()
+                if (
+                    self.stockout_provider is StockoutScheduleProvider
+                    and allow_missing
+                    and stockout_schedule == []
+                    and not (_SERVICE_DIR / "data" / "stockout_schedule.json").exists()
+                ):
+                    explicit_source = STOCKOUT_SOURCE_MISSING_OVERRIDE
+                else:
+                    explicit_source = STOCKOUT_SOURCE_JSON
             elif callable(self.stockout_provider):
                 stockout_schedule = self.stockout_provider()
+                explicit_source = STOCKOUT_SOURCE_JSON
             else:
                 stockout_schedule = self.stockout_provider
+                explicit_source = STOCKOUT_SOURCE_JSON
 
             # 3. Tính toán DataFrame
             df_result = build_daily_sales(
@@ -693,8 +1375,10 @@ class DailySalesPipeline:
                 stockout_schedule_data=stockout_schedule,
                 start_date=start_date,
                 end_date=end_date,
+                stockout_source=explicit_source,
             )
 
+            quality = assess_daily_sales_stockout_quality(df_result, default_source=explicit_source)
             total_rows = len(df_result)
             stats = {
                 "total_rows": total_rows,
@@ -702,16 +1386,44 @@ class DailySalesPipeline:
                 "total_qty_returned": int(df_result["qty_returned"].sum()),
                 "total_qty_net": int(df_result["qty_net"].sum()),
                 "total_revenue": int(df_result["revenue"].sum()),
-                "total_stockout_days": int(df_result["stockout"].sum()),
+                "total_stockout_days": int(df_result["stockout"].fillna(False).sum()),
                 "total_promo_days": int(df_result["promo_flag"].sum()),
+                "stockout_source": quality["stockout_source"],
+                "stockout_definition": quality["stockout_definition"],
+                "stockout_full_day_count": quality["full_day_count"],
+                "stockout_partial_day_count": quality["partial_day_count"],
+                "stockout_in_stock_count": quality["in_stock_count"],
+                "stockout_unknown_count": quality["unknown_count"],
+                "stockout_coverage_ratio": quality["coverage_ratio"],
+                "stockout_data_quality_status": quality["data_quality_status"],
+                "data_quality_warnings": quality["warnings"],
             }
 
-            # 4. Ghi vào CSDL (nếu không dry-run)
+            has_history_gap = quality["unknown_count"] > 0 or quality["data_quality_status"] in (
+                "MISSING_HISTORY",
+                "PARTIAL_HISTORY",
+                "MIXED_SOURCE",
+            )
+            if has_history_gap:
+                for warn_msg in quality["warnings"]:
+                    logger.warning("[STOCKOUT QUALITY] %s", warn_msg)
+
+            # 4. Kiểm soát chất lượng & Ghi vào CSDL (nếu không dry-run)
             if not dry_run:
+                if src == "db" and has_history_gap and policy == STOCKOUT_POLICY_BLOCK:
+                    raise InsufficientStockoutHistoryError(
+                        "Chặn nạp daily_sales từ nguồn DB do thiếu lịch sử tồn kho "
+                        f"(trạng thái={quality['data_quality_status']}, "
+                        f"unknown={quality['unknown_count']:,}/{total_rows:,}, "
+                        f"độ phủ={quality['coverage_ratio'] * 100:.2f}%). "
+                        "Không mặc định gán stockout=False khi thiếu lịch sử; hãy dùng --stockout-source json cho dữ liệu seed/benchmark "
+                        "hoặc truyền --stockout-policy warn nếu chỉ kiểm tra quan sát.",
+                        quality_summary=quality,
+                    )
                 self.load_dataframe_to_db(active_conn, df_result)
-                stats["status"] = "LOADED"
+                stats["status"] = "LOADED_WITH_WARNINGS" if has_history_gap else "LOADED"
             else:
-                stats["status"] = "DRY_RUN"
+                stats["status"] = "DRY_RUN_WITH_WARNINGS" if has_history_gap else "DRY_RUN"
 
             stats["elapsed_seconds"] = round(time_mod.time() - t_start, 2)
             return stats
@@ -816,6 +1528,12 @@ def parse_args(args: Optional[List[str]] = None) -> argparse.Namespace:
         default="json",
         help="Nguồn xác định stockout: 'json' (file demo) hoặc 'db' (bảng inventory_transaction). Mặc định: json",
     )
+    parser.add_argument(
+        "--stockout-policy",
+        choices=[STOCKOUT_POLICY_BLOCK, STOCKOUT_POLICY_WARN],
+        default=None,
+        help="Chính sách khi thiếu lịch sử stockout nguồn DB: 'block' (chặn ghi DB, mặc định) hoặc 'warn' (cảnh báo).",
+    )
     parsed = parser.parse_args(args)
 
     if parsed.historical_seed:
@@ -842,25 +1560,40 @@ def main():
     """Hàm chạy chính từ giao diện dòng lệnh."""
     args = parse_args()
     print("=" * 70)
-    print("GREENMART FORECAST-SERVICE: PIPELINE TỔNG HỢP DAILY_SALES (#109)")
+    print("GREENMART FORECAST-SERVICE: PIPELINE TỔNG HỢP DAILY_SALES (#109, #432)")
     print(f"- Khoảng thời gian: {args.start_date} -> {args.end_date}")
     print(f"- Chế độ chạy: {'DRY RUN (Chỉ đọc & tính toán)' if args.dry_run else 'NẠP CSDL THỰC TẾ'}")
-    print(f"- Nguồn stockout: {args.stockout_source} (allow-missing: {args.allow_missing_stockout})")
+    print(
+        f"- Nguồn stockout: {args.stockout_source} "
+        f"(allow-missing: {args.allow_missing_stockout}, policy: {args.stockout_policy or 'env/block'})"
+    )
     print("=" * 70)
 
     pipeline = DailySalesPipeline(
         allow_missing_stockout=args.allow_missing_stockout,
         stockout_source=args.stockout_source,
+        stockout_policy=args.stockout_policy,
     )
     try:
         stats = pipeline.run(args.start_date, args.end_date, dry_run=args.dry_run)
         print("\n[THÀNH CÔNG] Hoàn tất pipeline tổng hợp daily_sales!")
+        print(f"- Trạng thái thực thi: {stats['status']}")
         print(f"- Tổng số dòng: {stats['total_rows']:,}")
         print(f"- Tổng số lượng bán (qty_sold): {stats['total_qty_sold']:,}")
         print(f"- Tổng số lượng trả (qty_returned): {stats['total_qty_returned']:,}")
         print(f"- Tổng bán ròng (qty_net): {stats['total_qty_net']:,}")
         print(f"- Tổng doanh thu thuần (revenue): {stats['total_revenue']:,} VND")
-        print(f"- Số dòng có cờ stockout: {stats['total_stockout_days']:,}")
+        print(f"- Số dòng có cờ stockout (mask train/eval): {stats['total_stockout_days']:,}")
+        print(
+            f"- Provenance stockout: nguồn={stats['stockout_source']}, định nghĩa={stats['stockout_definition']}, "
+            f"chất lượng={stats['stockout_data_quality_status']}, độ phủ={stats['stockout_coverage_ratio'] * 100:.2f}%"
+        )
+        print(
+            f"  (FULL_DAY={stats['stockout_full_day_count']:,}, PARTIAL_DAY={stats['stockout_partial_day_count']:,}, "
+            f"NONE={stats['stockout_in_stock_count']:,}, UNKNOWN={stats['stockout_unknown_count']:,})"
+        )
+        for warn_msg in stats.get("data_quality_warnings", []):
+            print(f"  [CẢNH BÁO DỮ LIỆU] {warn_msg}")
         print(f"- Số dòng có cờ khuyến mại: {stats['total_promo_days']:,}")
         print(f"- Thời gian thực thi: {stats['elapsed_seconds']} giây")
     except Exception as e:

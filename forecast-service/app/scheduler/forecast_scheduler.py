@@ -23,6 +23,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from app.db.connection import get_db_connection
+from app.pipelines.daily_sales import InsufficientStockoutHistoryError
 from app.pipelines.forecast_service import (
     ActiveRunConflictError,
     DEFAULT_MODEL_VERSION,
@@ -163,8 +164,8 @@ def run_nightly_forecast_job(
                         expected_cutoff_date=expected_cutoff,
                         pipeline_fn=etl_pipeline_fn,
                     )
-                except (EmptyDailySalesError, StaleDailySalesError) as etl_err:
-                    logger.error("Chặn job dự báo đêm do ETL lỗi hoặc dữ liệu không đạt độ mới: %s", etl_err)
+                except (EmptyDailySalesError, StaleDailySalesError, InsufficientStockoutHistoryError) as etl_err:
+                    logger.error("Chặn job dự báo đêm do ETL lỗi hoặc thiếu lịch sử stockout: %s", etl_err)
                     return None
                 except Exception as etl_exc:
                     logger.exception("Lỗi khi thực thi ETL trong job dự báo đêm: %s", etl_exc)

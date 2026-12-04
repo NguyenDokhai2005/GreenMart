@@ -103,6 +103,19 @@ class ForecastHorizonBreakdown(CamelModel):
     rolling_h7_aggregate_postproc: Optional[ForecastEvaluationView] = None
 
 
+class StockoutProvenanceMetadata(CamelModel):
+    """Provenance nguồn stockout và độ phủ lịch sử trên phạm vi đánh giá (#432)."""
+
+    stockout_source: str
+    stockout_definition: str
+    stockout_coverage_ratio: Optional[float] = None
+    unknown_stockout_count: Optional[int] = None
+    total_evaluation_cells: Optional[int] = None
+    stockout_data_quality_status: str
+    stockout_policy: Optional[str] = None
+    data_quality_warnings: List[str] = []
+
+
 class ForecastMetricsBreakdown(CamelModel):
     """Typed breakdown of H7/H30 metrics, provenance, and limitations."""
 
@@ -119,6 +132,7 @@ class ForecastMetricsBreakdown(CamelModel):
     short_history_series_count: int
     h7: Optional[ForecastHorizonBreakdown] = None
     h30: Optional[ForecastHorizonBreakdown] = None
+    stockout_provenance: Optional[StockoutProvenanceMetadata] = None
     benchmark_limitations: List[str]
 
 
@@ -155,6 +169,14 @@ class ForecastRunDetailResponse(CamelModel):
     baseline_name: Optional[ForecastBaselineNameType] = None
     data_source: Optional[str] = None
     data_source_hash: Optional[str] = None
+    stockout_source: Optional[str] = None
+    stockout_definition: Optional[str] = None
+    stockout_coverage_ratio: Optional[float] = None
+    unknown_stockout_count: Optional[int] = None
+    total_evaluation_cells: Optional[int] = None
+    stockout_data_quality_status: Optional[str] = None
+    stockout_policy: Optional[str] = None
+    data_quality_warnings: Optional[List[str]] = None
     metrics_breakdown: Optional[ForecastMetricsBreakdown] = None
 
 

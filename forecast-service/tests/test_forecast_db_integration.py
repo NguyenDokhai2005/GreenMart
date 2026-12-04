@@ -789,3 +789,173 @@ def test_cli_save_db_aligns_cutoff_date_with_serving_target_dates_postgres(postg
     assert body["evaluationCutoffDate"] == "2026-10-01"
     assert body["legacy"] is False
     assert body["postprocessVersion"] == "slow-th-h7_0.4-h30_0.4-sh28-v1"
+
+
+def test_db_ledger_stockout_provider_and_quality_gate_postgres(postgres_container):
+    """Kiểm thử SQL InventoryTransactionStockoutProvider và quality gate trên PostgreSQL 16 thật (#432)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.pipelines.daily_sales import (
+        DailySalesPipeline,
+        InsufficientStockoutHistoryError,
+    )
+
+    vn_tz = ZoneInfo("Asia/Ho_Chi_Minh")
+    conn = _get_pg_connection(postgres_container)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM daily_sales;")
+            cur.execute("DELETE FROM inventory_transaction;")
+
+            # Kịch bản 1 (giống dữ liệu seed): chỉ có 1 giao dịch IMPORT cuối ngày 31/10, thiếu lịch sử trước đó
+            cur.execute(
+                """
+                INSERT INTO inventory_transaction (
+                    branch_id, product_id, type, delta_on_hand, on_hand_after,
+                    delta_reserved, reserved_after, ref_type, ref_id, created_at
+                ) VALUES (
+                    1, 101, 'IMPORT', 20, 20, 0, 0, 'STOCK_DOCUMENT', 1, %s
+                );
+                """,
+                (datetime(2026, 10, 31, 23, 45, tzinfo=vn_tz),),
+            )
+        conn.commit()
+
+        pipeline_block = DailySalesPipeline(stockout_source="db", stockout_policy="block")
+
+        # Dry-run phát hiện MISSING_HISTORY (không âm thầm ra 0 stockout COMPLETE)
+        dry_stats = pipeline_block.run(
+            date(2026, 10, 29),
+            date(2026, 10, 31),
+            dry_run=True,
+            conn=conn,
+        )
+        assert dry_stats["stockout_source"] == "DB_LEDGER"
+        assert dry_stats["stockout_data_quality_status"] == "MISSING_HISTORY"
+        assert dry_stats["stockout_unknown_count"] == 24  # 3 ngày x 2 CN x 4 SP
+        assert dry_stats["stockout_coverage_ratio"] == 0.0
+
+        # Ghi DB phải bị chặn và bảng daily_sales vẫn trống
+        with pytest.raises(InsufficientStockoutHistoryError):
+            pipeline_block.run(date(2026, 10, 29), date(2026, 10, 31), dry_run=False, conn=conn)
+
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM daily_sales;")
+            assert cur.fetchone()[0] == 0
+
+            # Kịch bản 2: Nạp opening balance đầy đủ cho tất cả 8 cặp (2 CN x 4 SP) trước 01/11
+            for b_id in (1, 2):
+                for p_id in (101, 102, 103, 104):
+                    if b_id == 1 and p_id == 101:
+                        continue  # đã có dòng IMPORT 31/10 với available=20
+                    avail = 0 if (b_id == 1 and p_id == 102) else 15
+                    cur.execute(
+                        """
+                        INSERT INTO inventory_transaction (
+                            branch_id, product_id, type, delta_on_hand, on_hand_after,
+                            delta_reserved, reserved_after, ref_type, ref_id, created_at
+                        ) VALUES (%s, %s, 'IMPORT', %s, %s, 0, 0, 'STOCK_DOCUMENT', 2, %s);
+                        """,
+                        (b_id, p_id, avail, avail, datetime(2026, 10, 31, 23, 50, tzinfo=vn_tz)),
+                    )
+
+            # (1, 101) bán hết về 0 lúc 11:00 ngày 02/11 -> 02/11 PARTIAL_DAY (False), 03/11..05/11 carry-forward FULL_DAY (True)
+            cur.execute(
+                """
+                INSERT INTO inventory_transaction (
+                    branch_id, product_id, type, delta_on_hand, on_hand_after,
+                    delta_reserved, reserved_after, ref_type, ref_id, created_at
+                ) VALUES (1, 101, 'SALE', -20, 0, 0, 0, 'ORDER', 99, %s);
+                """,
+                (datetime(2026, 11, 2, 11, 0, tzinfo=vn_tz),),
+            )
+            # (1, 102) mở đầu = 0 -> nhập lại 10 lúc 09:00 ngày 03/11 -> 01/11..02/11 FULL_DAY (True), 03/11 PARTIAL_DAY (False), 04/11..05/11 NONE (False)
+            cur.execute(
+                """
+                INSERT INTO inventory_transaction (
+                    branch_id, product_id, type, delta_on_hand, on_hand_after,
+                    delta_reserved, reserved_after, ref_type, ref_id, created_at
+                ) VALUES (1, 102, 'IMPORT', 10, 10, 0, 0, 'STOCK_DOCUMENT', 3, %s);
+                """,
+                (datetime(2026, 11, 3, 9, 0, tzinfo=vn_tz),),
+            )
+        conn.commit()
+
+        full_stats = pipeline_block.run(
+            date(2026, 11, 1),
+            date(2026, 11, 5),
+            dry_run=False,
+            conn=conn,
+        )
+        assert full_stats["status"] == "LOADED"
+        assert full_stats["stockout_data_quality_status"] == "COMPLETE"
+        assert full_stats["stockout_coverage_ratio"] == 1.0
+        assert full_stats["stockout_full_day_count"] == 5  # (1,101): 03,04,05 + (1,102): 01,02
+        assert full_stats["stockout_partial_day_count"] == 2  # (1,101): 02 + (1,102): 03
+        assert full_stats["total_stockout_days"] == 5
+
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT sale_date, branch_id, product_id, stockout "
+                "FROM daily_sales WHERE stockout = TRUE ORDER BY branch_id, product_id, sale_date;"
+            )
+            true_rows = cur.fetchall()
+            assert true_rows == [
+                (date(2026, 11, 3), 1, 101, True),
+                (date(2026, 11, 4), 1, 101, True),
+                (date(2026, 11, 5), 1, 101, True),
+                (date(2026, 11, 1), 1, 102, True),
+                (date(2026, 11, 2), 1, 102, True),
+            ]
+
+        # Kịch bản 3: Khi DB đã mở rộng cột nullable stockout + stockout_status + stockout_source -> UNKNOWN ghi NULL
+        # Không DELETE inventory_transaction vì bảng là append-only (BR-06); chạy trên dải 2026-10-31..2026-11-01
+        # (2026-10-31 thiếu opening đầu ngày -> 8 ô UNKNOWN/NULL; 2026-11-01 có opening 23:45/23:50 ngày 31/10 -> 8 ô known)
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM daily_sales;")
+            cur.execute(
+                """
+                ALTER TABLE daily_sales
+                    ALTER COLUMN stockout DROP NOT NULL,
+                    ADD COLUMN IF NOT EXISTS stockout_status VARCHAR(16),
+                    ADD COLUMN IF NOT EXISTS stockout_source VARCHAR(32);
+                """
+            )
+        conn.commit()
+
+        pipeline_warn = DailySalesPipeline(stockout_source="db", stockout_policy="warn")
+        warn_stats = pipeline_warn.run(date(2026, 10, 31), date(2026, 11, 1), dry_run=False, conn=conn)
+        assert warn_stats["status"] == "LOADED_WITH_WARNINGS"
+        assert warn_stats["stockout_data_quality_status"] == "PARTIAL_HISTORY"
+        assert warn_stats["stockout_unknown_count"] == 8
+        assert warn_stats["stockout_coverage_ratio"] == 0.5
+
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT sale_date, branch_id, product_id, stockout, stockout_status, stockout_source "
+                "FROM daily_sales WHERE branch_id = 1 AND product_id IN (101, 102) ORDER BY product_id, sale_date;"
+            )
+            sample_rows = cur.fetchall()
+            assert sample_rows == [
+                (date(2026, 10, 31), 1, 101, None, "UNKNOWN", "DB_LEDGER"),
+                (date(2026, 11, 1), 1, 101, False, "NONE", "DB_LEDGER"),
+                (date(2026, 10, 31), 1, 102, None, "UNKNOWN", "DB_LEDGER"),
+                (date(2026, 11, 1), 1, 102, True, "FULL_DAY", "DB_LEDGER"),
+            ]
+    finally:
+        try:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM daily_sales;")
+                cur.execute(
+                    """
+                    ALTER TABLE daily_sales
+                        DROP COLUMN IF EXISTS stockout_status,
+                        DROP COLUMN IF EXISTS stockout_source;
+                    """
+                )
+                cur.execute("ALTER TABLE daily_sales ALTER COLUMN stockout SET NOT NULL;")
+            conn.commit()
+        except Exception:
+            pass
+        conn.close()
+

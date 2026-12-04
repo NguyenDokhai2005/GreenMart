@@ -34,7 +34,7 @@ from scripts.generate_data import (
     generate_returns,
     get_stockout_schedule,
 )
-from app.pipelines.daily_sales import build_daily_sales
+from app.pipelines.daily_sales import STOCKOUT_SOURCE_JSON, build_daily_sales
 
 TIMEZONE_VN = ZoneInfo("Asia/Ho_Chi_Minh")
 
@@ -179,11 +179,11 @@ def export_daily_sales_to_parquet(
     df_promo_branches = pd.DataFrame(promo_branch_records)
     df_promo_products = pd.DataFrame(promo_prod_records)
 
-    # 7. stockout schedule data: build_daily_sales kỳ vọng set(date, branch_id, product_id)
-    stockout_set = {
-        (d, b_id, p_id)
-        for (b_id, p_id, d) in stockout_schedule.keys()
-    }
+    # 7. stockout schedule data: giữ đầy đủ mode (FULL_DAY / MID_DAY) và provenance JSON_BENCHMARK (#432)
+    stockout_records_list = [
+        {"date": d, "branch_id": b_id, "product_id": p_id, "mode": mode}
+        for (b_id, p_id, d), mode in stockout_schedule.items()
+    ]
 
     print(f"      Thời gian chuẩn bị DataFrames: {time.time() - t1:.2f}s")
 
@@ -199,9 +199,10 @@ def export_daily_sales_to_parquet(
         df_promo_products=df_promo_products,
         df_branches=df_branches,
         df_products=df_products,
-        stockout_schedule_data=stockout_set,
+        stockout_schedule_data=stockout_records_list,
         start_date=config.START_DATE.date(),
         end_date=config.END_DATE.date(),
+        stockout_source=STOCKOUT_SOURCE_JSON,
     )
     print(f"      Thời gian tổng hợp: {time.time() - t2:.2f}s (Tổng: {len(df_daily):,} dòng)")
 
@@ -233,6 +234,8 @@ def export_daily_sales_to_parquet(
     df_full["promo_flag"] = df_full["promo_flag"].astype("bool")
     df_full["promo_discount_pct"] = df_full["promo_discount_pct"].astype("float32")
     df_full["stockout"] = df_full["stockout"].astype("bool")
+    df_full["stockout_status"] = df_full["stockout_status"].astype("category")
+    df_full["stockout_source"] = df_full["stockout_source"].astype("category")
     df_full["is_top_sku"] = df_full["is_top_sku"].astype("bool")
     df_full["group_code"] = df_full["group_code"].astype("category")
     df_full["branch_code"] = df_full["branch_code"].astype("category")

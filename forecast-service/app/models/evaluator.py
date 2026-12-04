@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 import hashlib
 import math
+import os
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 import pandas as pd
@@ -35,6 +36,13 @@ from app.models.baselines import (
 from app.models.features import FeatureMatrixBuilder
 from app.models.lightgbm_model import LightGBMDemandModel, calculate_zero_ratio
 from app.models.metrics import calculate_mae, calculate_wape
+from app.pipelines.daily_sales import (
+    InsufficientStockoutHistoryError,
+    STOCKOUT_POLICY_BLOCK,
+    STOCKOUT_POLICY_WARN,
+    assess_daily_sales_stockout_quality,
+    normalize_stockout_policy,
+)
 
 DEFAULT_MODEL_VERSION = "LightGBM-Tweedie-H7-H30"
 DEFAULT_MIN_HISTORY_DAYS = 28
@@ -51,7 +59,7 @@ def compute_canonical_data_hash(df_daily: pd.DataFrame) -> str:
         "branch_id": df_daily["branch_id"].to_numpy(dtype=np.int64),
         "product_id": df_daily["product_id"].to_numpy(dtype=np.int64),
         "qty_net": np.round(df_daily["qty_net"].to_numpy(dtype=np.float64), 4),
-        "stockout": df_daily["stockout"].to_numpy(dtype=np.uint8) if "stockout" in df_daily.columns else np.zeros(len(df_daily), dtype=np.uint8),
+        "stockout": df_daily["stockout"].fillna(False).to_numpy(dtype=np.uint8) if "stockout" in df_daily.columns else np.zeros(len(df_daily), dtype=np.uint8),
     })
     work = work.sort_values(["sale_days", "branch_id", "product_id"], kind="mergesort")
     h = hashlib.sha256()
@@ -140,6 +148,7 @@ class FullEvaluationReport:
     serving_cutoff_date: Optional[date] = None
     rolling_h7_results: Dict[str, Dict[str, ModelComparisonMetrics]] = field(default_factory=dict)
     rolling_h7_origins: List[date] = field(default_factory=list)
+    stockout_provenance: Dict[str, Any] = field(default_factory=dict)
 
 
 def generate_origin_dates_for_training(
@@ -447,8 +456,29 @@ def evaluate_lightgbm_pipeline(
     data_source_hash: Optional[str] = None,
     serving_cutoff_date: Optional[date] = None,
     include_rolling_h7: bool = True,
+    stockout_policy: Optional[str] = None,
 ) -> Tuple[FullEvaluationReport, Dict[int, LightGBMDemandModel]]:
     """Quy trình huấn luyện, xác thực và đánh giá toàn diện LightGBM đối đầu Baseline."""
+    resolved_policy = normalize_stockout_policy(
+        stockout_policy if stockout_policy is not None else os.environ.get("FORECAST_STOCKOUT_HISTORY_POLICY"),
+        default=STOCKOUT_POLICY_WARN,
+    )
+    stockout_quality = assess_daily_sales_stockout_quality(df_daily)
+    if resolved_policy == STOCKOUT_POLICY_BLOCK and stockout_quality["data_quality_status"] in (
+        "MISSING_HISTORY",
+        "PARTIAL_HISTORY",
+        "MIXED_SOURCE",
+        "LEGACY_UNVERIFIED",
+    ):
+        raise InsufficientStockoutHistoryError(
+            "Chặn huấn luyện/đánh giá mô hình do dữ liệu stockout không đạt chuẩn "
+            f"(trạng thái={stockout_quality['data_quality_status']}, "
+            f"nguồn={stockout_quality['stockout_source']}, "
+            f"unknown={stockout_quality['unknown_count']:,}/{stockout_quality['total_rows']:,}, "
+            f"độ phủ={stockout_quality['coverage_ratio'] * 100:.2f}%).",
+            quality_summary=stockout_quality,
+        )
+
     builder = FeatureMatrixBuilder(df_daily)
     unique_dates = builder.unique_dates
 
@@ -775,6 +805,35 @@ def evaluate_lightgbm_pipeline(
         if rolling_h7_results and 7 in best_baseline_by_view:
             best_baseline_by_view[7]["rolling_h7_aggregate_clean"] = select_best_baseline_for_metrics(rolling_h7_results)
 
+    eval_df = builder.df[
+        (builder.df["sale_date"] >= baseline_report.test_start_date)
+        & (builder.df["sale_date"] <= baseline_report.test_end_date)
+    ]
+    eval_stockout_quality = assess_daily_sales_stockout_quality(eval_df)
+    merged_warnings: List[str] = []
+    for w in (eval_stockout_quality.get("warnings") or []) + (stockout_quality.get("warnings") or []):
+        if w not in merged_warnings:
+            merged_warnings.append(w)
+    if resolved_policy == STOCKOUT_POLICY_WARN and eval_stockout_quality["data_quality_status"] != "COMPLETE":
+        warn_policy_msg = (
+            f"Chạy ở chế độ stockout_policy='warn' với trạng thái chất lượng '{eval_stockout_quality['data_quality_status']}'."
+        )
+        if warn_policy_msg not in merged_warnings:
+            merged_warnings.append(warn_policy_msg)
+
+    provenance_summary = {
+        **eval_stockout_quality,
+        "total_evaluation_cells": eval_stockout_quality["total_rows"],
+        "stockout_policy": resolved_policy,
+        "warnings": merged_warnings,
+        "full_dataset": {
+            "total_rows": stockout_quality["total_rows"],
+            "unknown_count": stockout_quality["unknown_count"],
+            "coverage_ratio": stockout_quality["coverage_ratio"],
+            "data_quality_status": stockout_quality["data_quality_status"],
+        },
+    }
+
     postprocess_version = build_postprocess_version(
         optimal_slow_thresholds=optimal_slow_thresholds,
         min_history_days=DEFAULT_MIN_HISTORY_DAYS,
@@ -804,6 +863,7 @@ def evaluate_lightgbm_pipeline(
         serving_cutoff_date=resolved_serving_cutoff,
         rolling_h7_results=rolling_h7_results,
         rolling_h7_origins=rolling_h7_origins,
+        stockout_provenance=provenance_summary,
     )
     return report, best_models
 
@@ -1049,13 +1109,55 @@ def build_metrics_breakdown_payload(report: FullEvaluationReport) -> Dict[str, A
         "shortHistorySeriesCount": int(report.short_history_series_count),
         "h7": _build_horizon_breakdown(7) if 7 in report.aggregated_results_clean else None,
         "h30": _build_horizon_breakdown(30) if 30 in report.aggregated_results_clean else None,
-        "benchmarkLimitations": [
-            "Số liệu là kết quả backtest trên cửa sổ 30 ngày lịch sử đã khóa trước đánh giá; không chứng minh sai số thực tế của ngày tương lai chưa xảy ra.",
-            "H7 đơn gốc đo từ D+1..D+7 sau evaluationCutoffDate; bổ sung rolling H7 trên toàn cửa sổ 30 ngày để kiểm chứng nhiều origin hơn.",
-            "WAPE raw daily bị khuếch đại bởi độ thưa dữ liệu; không so trực tiếp MAE daily với MAE tổng kỳ và không diễn giải accuracy = 1 - WAPE.",
-            "Các ngày stockout được loại khỏi nhãn đánh giá theo cùng mask cho mô hình và baseline; kết quả nhóm bán chậm phụ thuộc ngưỡng cố định 0.4.",
-        ],
+        "stockoutProvenance": _build_stockout_provenance_camel(report),
+        "benchmarkLimitations": _build_benchmark_limitations_with_stockout(report),
     }
+
+
+def _build_stockout_provenance_camel(report: FullEvaluationReport) -> Optional[Dict[str, Any]]:
+    """Dựng metadata provenance nguồn stockout và độ phủ trên phạm vi đánh giá (#432)."""
+    prov = getattr(report, "stockout_provenance", None) or {}
+    if not prov:
+        return None
+    total_eval_cells = prov.get("total_evaluation_cells", prov.get("total_rows", 0))
+    cov_raw = prov.get("coverage_ratio")
+    cov_clean = _finite_float(cov_raw) if cov_raw is not None else None
+    return {
+        "stockoutSource": str(prov.get("stockout_source", "UNKNOWN")),
+        "stockoutDefinition": str(prov.get("stockout_definition", "UNKNOWN")),
+        "stockoutCoverageRatio": cov_clean,
+        "unknownStockoutCount": int(prov.get("unknown_count", 0)),
+        "totalEvaluationCells": int(total_eval_cells),
+        "stockoutDataQualityStatus": str(prov.get("data_quality_status", "LEGACY_UNVERIFIED")),
+        "stockoutPolicy": prov.get("stockout_policy"),
+        "dataQualityWarnings": list(prov.get("warnings") or []),
+    }
+
+
+def _build_benchmark_limitations_with_stockout(report: FullEvaluationReport) -> List[str]:
+    """Tổng hợp giới hạn benchmark kèm provenance nguồn & độ phủ lịch sử stockout (#423, #432)."""
+    limitations: List[str] = []
+    prov = getattr(report, "stockout_provenance", None) or {}
+    if prov:
+        limitations.extend(prov.get("warnings") or [])
+        total_eval_cells = int(prov.get("total_evaluation_cells", prov.get("total_rows", 0)))
+        limitations.append(
+            "Provenance stockout (phạm vi đánh giá): nguồn="
+            f"{prov.get('stockout_source', 'UNKNOWN')} ({prov.get('stockout_definition', 'UNKNOWN')}), "
+            f"độ phủ lịch sử={float(prov.get('coverage_ratio', 0.0)) * 100:.2f}%, "
+            f"mẫu số={total_eval_cells:,} ô (ngày x SKU x chi nhánh), "
+            f"trạng thái={prov.get('data_quality_status', 'LEGACY_UNVERIFIED')} "
+            f"(FULL_DAY={int(prov.get('full_day_count', 0)):,}, "
+            f"PARTIAL_DAY={int(prov.get('partial_day_count', 0)):,}, "
+            f"UNKNOWN={int(prov.get('unknown_count', 0)):,})."
+        )
+    limitations.extend([
+        "Số liệu là kết quả backtest trên cửa sổ 30 ngày lịch sử đã khóa trước đánh giá; không chứng minh sai số thực tế của ngày tương lai chưa xảy ra.",
+        "H7 đơn gốc đo từ D+1..D+7 sau evaluationCutoffDate; bổ sung rolling H7 trên toàn cửa sổ 30 ngày để kiểm chứng nhiều origin hơn.",
+        "WAPE raw daily bị khuếch đại bởi độ thưa dữ liệu; không so trực tiếp MAE daily với MAE tổng kỳ và không diễn giải accuracy = 1 - WAPE.",
+        "Các ngày stockout được loại khỏi nhãn đánh giá theo cùng mask cho mô hình và baseline; kết quả nhóm bán chậm phụ thuộc ngưỡng cố định 0.4.",
+    ])
+    return limitations
 
 
 def build_standardized_evaluation_summary(report: FullEvaluationReport) -> Dict[str, Any]:
@@ -1151,6 +1253,7 @@ def build_standardized_evaluation_summary(report: FullEvaluationReport) -> Dict[
         "postprocess_version": postproc_ver,
         "data_source": report.data_source or "daily_sales",
         "data_source_hash": report.data_source_hash or "",
+        "stockout_provenance": getattr(report, "stockout_provenance", None) or {},
         "optimal_slow_thresholds": {str(k): float(v) for k, v in report.optimal_slow_thresholds.items()},
         "short_history_series_count": report.short_history_series_count,
         "best_baseline_by_view": {str(k): v for k, v in report.best_baseline_by_view.items()},
@@ -1208,11 +1311,32 @@ def format_full_comparison_report(report: FullEvaluationReport) -> str:
     )
     if report.data_source_hash:
         lines.append(f"- **Nguồn dữ liệu (`dataSource` / `dataSourceHash`)**: `{report.data_source}` / `{report.data_source_hash}`")
+    prov = getattr(report, "stockout_provenance", None) or {}
+    if prov:
+        total_eval_cells = int(prov.get("total_evaluation_cells", prov.get("total_rows", 0)))
+        cov_val = prov.get("coverage_ratio")
+        cov_str = f"{float(cov_val) * 100:.2f}%" if cov_val is not None else "N/A"
+        lines.append(
+            f"- **Nguồn & độ phủ Stockout (phạm vi đánh giá)**: `{prov.get('stockout_source', 'UNKNOWN')}` "
+            f"(`{prov.get('stockout_definition', 'UNKNOWN')}`), trạng thái `{prov.get('data_quality_status', 'LEGACY_UNVERIFIED')}`, "
+            f"chính sách `{prov.get('stockout_policy', 'N/A')}`, "
+            f"độ phủ `{cov_str}` trên mẫu số `{total_eval_cells:,}` ô (ngày x SKU x chi nhánh) "
+            f"(FULL_DAY={int(prov.get('full_day_count', 0)):,}, "
+            f"PARTIAL_DAY={int(prov.get('partial_day_count', 0)):,}, "
+            f"NONE={int(prov.get('in_stock_count', 0)):,}, "
+            f"UNKNOWN={int(prov.get('unknown_count', 0)):,})"
+        )
     lines.append("- **Các tầm dự báo (Horizons)**: " + ", ".join(f"{h} ngày" for h in report.horizons))
     lines.append(f"- **Số chuỗi mới (< 28 ngày lịch sử)**: {report.short_history_series_count} chuỗi (áp dụng fallback trung bình danh mục chi nhánh).")
     lines.append("- **Quy ước đầu ra đo lường**:")
     lines.append("  - **Chỉ số phục vụ nghiệp vụ (Primary Serving Metric)**: `horizon_aggregate` của mô hình sau hậu xử lý (`lgb_tweedie_postproc`) — phục vụ tính nhu cầu tầm 7/30 ngày và ROP.")
     lines.append("  - **Chỉ số tham chiếu/đối chiếu (Raw Daily)**: `daily_cell` của mô hình thô (`lgb_tweedie`) và các phân nhóm `top_200`, `slow_moving`, `zero_demand` — công khai song song, không dùng đơn lẻ để kết luận FAIL.")
+    if prov and prov.get("warnings"):
+        lines.append("")
+        lines.append("> [!WARNING]")
+        lines.append("> **Cảnh báo chất lượng dữ liệu Stockout (#432):**")
+        for w in prov["warnings"]:
+            lines.append(f"> - {w}")
     lines.append("")
 
     lines.append("## 2. Kết Quả Xác Thực (Validation) & Ngưỡng Hậu Xử Lý Nhóm Bán Chậm")
