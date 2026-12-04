@@ -25,6 +25,20 @@ vi.mock('../../../src/features/forecast/forecastApi', () => ({
   getForecast,
 }));
 
+vi.mock('../../../src/components/charts/ForecastAreaChart', () => ({
+  default: ({
+    data,
+    horizon,
+  }: {
+    data: { date: string; predictedQty: number; actualQty: number | null }[];
+    horizon: 7 | 30;
+  }) => (
+    <div role="group" aria-label={`Biểu đồ dự báo nhu cầu ${horizon} ngày`}>
+      {data.length} điểm
+    </div>
+  ),
+}));
+
 vi.mock('../../../src/layouts/operations/useOperationsScope', () => ({
   useOperationsScope: () => scopeState,
 }));
@@ -58,12 +72,20 @@ const forecastResponse = {
     {
       horizon: 7,
       totalPredictedQty: 14,
-      points: [{ date: '2026-11-21', predictedQty: 2, actualQty: null }],
+      points: Array.from({ length: 7 }, (_, index) => ({
+        date: new Date(Date.UTC(2026, 10, 21 + index)).toISOString().slice(0, 10),
+        predictedQty: 2,
+        actualQty: null,
+      })),
     },
     {
       horizon: 30,
       totalPredictedQty: 60,
-      points: [{ date: '2026-11-21', predictedQty: 2, actualQty: null }],
+      points: Array.from({ length: 30 }, (_, index) => ({
+        date: new Date(Date.UTC(2026, 10, 21 + index)).toISOString().slice(0, 10),
+        predictedQty: 2,
+        actualQty: null,
+      })),
     },
   ],
 };
@@ -138,7 +160,7 @@ describe('ForecastPage', () => {
     ).toBeTruthy();
   });
 
-  it('shows an empty forecast state when replenishment has no forecast', async () => {
+  it('loads and switches forecast horizons when replenishment demand is null', async () => {
     getReplenishment.mockResolvedValueOnce({
       branchId: 7,
       productId: 11,
@@ -157,8 +179,23 @@ describe('ForecastPage', () => {
       </MemoryRouter>,
     );
 
+    expect(await screen.findByText('7 điểm')).toBeTruthy();
+    expect(getForecast).toHaveBeenCalledWith({ branchId: 7, productId: 11 }, expect.anything());
+
+    fireEvent.click(screen.getByRole('button', { name: '30 ngày' }));
+    expect(await screen.findByText('30 điểm')).toBeTruthy();
+  });
+
+  it('shows an empty forecast state when the forecast API returns 404', async () => {
+    getForecast.mockRejectedValueOnce({ status: 404 });
+
+    render(
+      <MemoryRouter>
+        <ForecastPage />
+      </MemoryRouter>,
+    );
+
     expect(await screen.findByText('Chưa có dữ liệu dự báo cho sản phẩm này')).toBeTruthy();
-    expect(getForecast).not.toHaveBeenCalled();
   });
 
   it('does not show an empty placeholder while the inventory request is pending', async () => {
