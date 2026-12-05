@@ -16,7 +16,8 @@ from datetime import date, datetime, timedelta, timezone
 import inspect
 import json
 import logging
-from typing import Any, Dict, Optional, Tuple
+import os
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -31,6 +32,15 @@ from app.models.evaluator import (
     train_production_demand_models,
 )
 from app.models.features import FeatureMatrixBuilder
+from app.pipelines.daily_sales import (
+    InsufficientStockoutHistoryError,
+    STOCKOUT_DEF_LEGACY,
+    STOCKOUT_POLICY_BLOCK,
+    STOCKOUT_POLICY_WARN,
+    STOCKOUT_SOURCE_LEGACY,
+    get_daily_sales_schema_capabilities,
+    normalize_stockout_policy,
+)
 from app.pipelines.forecast_runner import (
     assemble_forecast_results_dataframe,
     complete_forecast_run,
@@ -84,15 +94,26 @@ def ensure_fresh_daily_sales(
     conn: Any,
     expected_cutoff_date: date,
     start_date: Optional[date] = None,
-    stockout_source: str = "db",
-    allow_missing_stockout: bool = True,
+    stockout_source: Optional[str] = None,
+    allow_missing_stockout: Optional[bool] = None,
     pipeline_fn: Optional[Callable[..., Any]] = None,
+    stockout_policy: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Kiểm tra và tự động chạy ETL nạp daily_sales tới expected_cutoff_date (Issue #417).
+    """Kiểm tra và tự động chạy ETL nạp daily_sales tới expected_cutoff_date (Issue #417, #432).
 
     Trả về:
         Dict thông tin kết quả: {"status": "ALREADY_FRESH" | "ETL_LOADED" | "MOCK_SKIPPED", "cutoff_date": ...}
     """
+    resolved_source = (stockout_source or os.environ.get("FORECAST_STOCKOUT_SOURCE", "db")).strip().lower()
+    if allow_missing_stockout is None:
+        env_allow = os.environ.get("FORECAST_ALLOW_MISSING_STOCKOUT", "false").strip().lower()
+        resolved_allow_missing = env_allow in ("1", "true", "yes", "on")
+    else:
+        resolved_allow_missing = bool(allow_missing_stockout)
+    resolved_policy = normalize_stockout_policy(
+        stockout_policy if stockout_policy is not None else os.environ.get("FORECAST_STOCKOUT_HISTORY_POLICY"),
+        default=STOCKOUT_POLICY_BLOCK,
+    )
     with conn.cursor() as cur:
         try:
             cur.execute("SELECT MIN(sale_date), MAX(sale_date) FROM daily_sales;")
@@ -132,8 +153,9 @@ def ensure_fresh_daily_sales(
         calc_start, _ = resolve_operational_date_range(now_dt=None, conn=conn)
         s_date = start_date or calc_start
         pipeline = DailySalesPipeline(
-            allow_missing_stockout=allow_missing_stockout,
-            stockout_source=stockout_source,
+            allow_missing_stockout=resolved_allow_missing,
+            stockout_source=resolved_source,
+            stockout_policy=resolved_policy,
         )
         stats = pipeline.run(
             start_date=s_date,
@@ -170,6 +192,65 @@ def ensure_fresh_daily_sales(
 
     logger.info("Hoàn tất nạp ETL thành công: cutoff_date đạt %s (thống kê: %s)", new_max, stats)
     return {"status": "ETL_LOADED", "cutoff_date": new_max, "stats": stats}
+
+
+def verify_daily_sales_stockout_history(
+    conn: Any,
+    stockout_policy: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Kiểm tra chất lượng lịch sử stockout hiện có trong bảng daily_sales trước khi chạy dự báo (#432).
+
+    - Nếu bảng daily_sales chưa có cột provenance mở rộng: bỏ qua kiểm tra SQL (giữ tương thích V1-V24).
+    - Nếu đã có cột provenance mở rộng: kiểm tra số ô UNKNOWN / NULL và trộn nguồn;
+      chặn bằng InsufficientStockoutHistoryError dưới chính sách 'block'.
+    """
+    resolved_policy = normalize_stockout_policy(
+        stockout_policy if stockout_policy is not None else os.environ.get("FORECAST_STOCKOUT_HISTORY_POLICY"),
+        default=STOCKOUT_POLICY_BLOCK,
+    )
+    caps = get_daily_sales_schema_capabilities(conn)
+    if not (caps["has_stockout_status"] and caps["has_stockout_source"]):
+        return {"status": "LEGACY_SCHEMA_SKIPPED", "policy": resolved_policy}
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT
+                COUNT(*) AS total_rows,
+                COUNT(*) FILTER (WHERE stockout_status = 'UNKNOWN' OR stockout IS NULL) AS unknown_rows,
+                COUNT(DISTINCT stockout_source) AS source_count
+            FROM daily_sales;
+            """
+        )
+        row = cur.fetchone()
+    if not row:
+        return {"status": "EMPTY", "policy": resolved_policy}
+
+    total_rows = int(row[0] or 0)
+    unknown_rows = int(row[1] or 0)
+    source_count = int(row[2] or 0)
+    coverage_ratio = round((total_rows - unknown_rows) / total_rows, 6) if total_rows > 0 else 1.0
+
+    has_issue = (total_rows > 0 and unknown_rows > 0) or (source_count > 1)
+    if has_issue and resolved_policy == STOCKOUT_POLICY_BLOCK:
+        raise InsufficientStockoutHistoryError(
+            "Không thể khởi chạy dự báo do bảng daily_sales thiếu lịch sử stockout hoặc trộn nguồn "
+            f"(unknown={unknown_rows:,}/{total_rows:,}, độ phủ={coverage_ratio * 100:.2f}%, "
+            f"số nguồn={source_count}).",
+            quality_summary={
+                "total_rows": total_rows,
+                "unknown_count": unknown_rows,
+                "coverage_ratio": coverage_ratio,
+                "source_count": source_count,
+            },
+        )
+    return {
+        "status": "WARNINGS" if has_issue else "OK",
+        "policy": resolved_policy,
+        "total_rows": total_rows,
+        "unknown_count": unknown_rows,
+        "coverage_ratio": coverage_ratio,
+    }
 
 
 def start_forecast_run(
@@ -301,6 +382,35 @@ def get_forecast_run_detail(conn: Any, run_id: int) -> Optional[Dict[str, Any]]:
         if isinstance(raw_breakdown, str):
             raw_breakdown = json.loads(raw_breakdown)
 
+        stockout_source_val: Optional[str] = None
+        stockout_def_val: Optional[str] = None
+        stockout_cov_val: Optional[float] = None
+        unknown_cnt_val: Optional[int] = None
+        total_eval_cells_val: Optional[int] = None
+        quality_status_val: Optional[str] = None
+        stockout_policy_val: Optional[str] = None
+        quality_warnings_val: Optional[list] = None
+
+        if done:
+            prov = raw_breakdown.get("stockoutProvenance") if isinstance(raw_breakdown, dict) else None
+            if isinstance(prov, dict):
+                stockout_source_val = prov.get("stockoutSource")
+                stockout_def_val = prov.get("stockoutDefinition")
+                stockout_cov_val = prov.get("stockoutCoverageRatio")
+                unknown_cnt_val = prov.get("unknownStockoutCount")
+                total_eval_cells_val = prov.get("totalEvaluationCells")
+                quality_status_val = prov.get("stockoutDataQualityStatus")
+                stockout_policy_val = prov.get("stockoutPolicy")
+                quality_warnings_val = list(prov.get("dataQualityWarnings") or [])
+            else:
+                # Lượt chạy cũ thiếu metadata provenance: tuyệt đối không hiển thị COMPLETE (#432)
+                stockout_source_val = STOCKOUT_SOURCE_LEGACY
+                stockout_def_val = STOCKOUT_DEF_LEGACY
+                quality_status_val = "LEGACY_UNVERIFIED"
+                quality_warnings_val = [
+                    "Lượt chạy cũ thiếu metadata nguồn và độ phủ lịch sử stockout; không đánh dấu COMPLETE."
+                ]
+
         return {
             "run_id": int(row[0]),
             "status": status_str,
@@ -324,18 +434,36 @@ def get_forecast_run_detail(conn: Any, run_id: int) -> Optional[Dict[str, Any]]:
             "baseline_name": str(row[18]) if (done and has_extended and row[18] is not None) else None,
             "data_source": str(row[19]) if (done and has_extended and row[19] is not None) else None,
             "data_source_hash": str(row[20]) if (done and has_extended and row[20] is not None) else None,
+            "stockout_source": stockout_source_val,
+            "stockout_definition": stockout_def_val,
+            "stockout_coverage_ratio": stockout_cov_val,
+            "unknown_stockout_count": unknown_cnt_val,
+            "total_evaluation_cells": total_eval_cells_val,
+            "stockout_data_quality_status": quality_status_val,
+            "stockout_policy": stockout_policy_val,
+            "data_quality_warnings": quality_warnings_val,
             "metrics_breakdown": raw_breakdown if done else None,
         }
 
 
 def fetch_daily_sales_from_db(conn: Any) -> pd.DataFrame:
     """Đọc toàn bộ dữ liệu từ bảng daily_sales trong DB (không đọc parquet)."""
-    sql = """
-        SELECT sale_date, branch_id, product_id, qty_sold, qty_returned, qty_net,
-               revenue, promo_flag, promo_discount_pct, stockout
-        FROM daily_sales
-        ORDER BY sale_date, branch_id, product_id;
-    """
+    caps = get_daily_sales_schema_capabilities(conn)
+    if caps["has_stockout_status"] and caps["has_stockout_source"]:
+        sql = """
+            SELECT sale_date, branch_id, product_id, qty_sold, qty_returned, qty_net,
+                   revenue, promo_flag, promo_discount_pct, stockout,
+                   stockout_status, stockout_source
+            FROM daily_sales
+            ORDER BY sale_date, branch_id, product_id;
+        """
+    else:
+        sql = """
+            SELECT sale_date, branch_id, product_id, qty_sold, qty_returned, qty_net,
+                   revenue, promo_flag, promo_discount_pct, stockout
+            FROM daily_sales
+            ORDER BY sale_date, branch_id, product_id;
+        """
     df = _read_sql_df(sql, conn)
     if not df.empty and pd.api.types.is_datetime64_any_dtype(df["sale_date"]):
         df["sale_date"] = df["sale_date"].dt.date
@@ -403,11 +531,15 @@ def execute_background_forecast(
                 "horizons": (7, 30),
             }
             if evaluate_pipeline_fn is None:
+                env_policy = os.environ.get("FORECAST_STOCKOUT_HISTORY_POLICY")
+                default_bg_policy = STOCKOUT_POLICY_BLOCK if "stockout_status" in df_daily.columns else STOCKOUT_POLICY_WARN
+                resolved_bg_policy = normalize_stockout_policy(env_policy, default=default_bg_policy)
                 optional_eval_kwargs = {
                     "fixed_slow_thresholds": {7: th_v, 30: th_v},
                     "data_source": "postgresql.daily_sales",
                     "data_source_hash": data_hash,
                     "serving_cutoff_date": last_date,
+                    "stockout_policy": resolved_bg_policy,
                 }
                 try:
                     sig = inspect.signature(eval_fn)

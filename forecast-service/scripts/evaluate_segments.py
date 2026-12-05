@@ -242,6 +242,10 @@ def run_segment_evaluation(
     # 4. Dự báo và đánh giá
     print(f"[3/4] Dự báo và tính toán MAE/WAPE trên tập kiểm tra ({test_start_date} - {test_end_date})...")
 
+    from app.pipelines.daily_sales import assess_daily_sales_stockout_quality
+
+    stockout_provenance = assess_daily_sales_stockout_quality(df_daily)
+
     results: Dict[str, Any] = {
         "schema_version": "1.0",
         "cutoff_date": str(resolved_cutoff),
@@ -249,6 +253,7 @@ def run_segment_evaluation(
         "test_end_date": str(test_end_date),
         "model_version": DEFAULT_MODEL_VERSION,
         "postprocess_version": postprocess_version,
+        "stockout_provenance": stockout_provenance,
         "slow_moving_thresholds": {str(h): float(v) for h, v in thresholds_by_h.items()},
         "slow_moving_threshold": float(thresholds_by_h.get(7, 0.4)),
         "branches": branch_info,

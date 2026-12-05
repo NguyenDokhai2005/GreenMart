@@ -136,6 +136,7 @@ def run_training_and_evaluation(
         "data_source": data_path.name,
         "data_source_hash": canonical_hash,
         "parquet_sha256": parquet_sha256,
+        "stockout_provenance": standardized.get("stockout_provenance", {}),
         "optimal_slow_thresholds": standardized["optimal_slow_thresholds"],
         "short_history_series_count": report.short_history_series_count,
         "best_baseline_by_view": standardized["best_baseline_by_view"],
