@@ -38,6 +38,7 @@ vi.mock('../../../src/layouts/operations/useOperationsScope', () => ({
 describe('DashboardPage', () => {
   beforeEach(() => {
     scopeState.branchId = branch.id;
+    scopeState.branches = [branch];
     scopeState.canPickAll = false;
     scopeState.scope = { kind: 'branch', branch };
     dashboardApiMock.revenue.mockResolvedValue({
@@ -150,5 +151,98 @@ describe('DashboardPage', () => {
     );
 
     expect(screen.getByRole('heading', { name: 'Doanh thu theo chi nhánh' })).toBeTruthy();
+  });
+
+  it('displays negative net revenue accurately and clamps negative bar widths to zero', async () => {
+    const branch2 = { id: 8, code: 'GM-008', name: 'GreenMart Quận 8' };
+    scopeState.branchId = undefined as unknown as number;
+    scopeState.branches = [branch, branch2];
+    scopeState.canPickAll = true;
+    scopeState.scope = { kind: 'all' } as unknown as typeof scopeState.scope;
+    dashboardApiMock.revenue.mockImplementation((query: { branchId?: number }) => {
+      if (query.branchId === branch.id) {
+        return Promise.resolve({
+          summary: {
+            totalGrossRevenue: 100_000,
+            totalReturnAmount: 0,
+            totalNetRevenue: 100_000,
+            totalOrders: 1,
+            totalReturns: 0,
+          },
+          points: [],
+        });
+      }
+      if (query.branchId === branch2.id) {
+        return Promise.resolve({
+          summary: {
+            totalGrossRevenue: 0,
+            totalReturnAmount: 42_000,
+            totalNetRevenue: -42_000,
+            totalOrders: 0,
+            totalReturns: 1,
+          },
+          points: [],
+        });
+      }
+      return Promise.resolve({
+        summary: {
+          totalGrossRevenue: 100_000,
+          totalReturnAmount: 42_000,
+          totalNetRevenue: 58_000,
+          totalOrders: 1,
+          totalReturns: 1,
+        },
+        points: [],
+      });
+    });
+    dashboardApiMock.topProducts.mockResolvedValue({
+      period: { from: '2026-10-22', to: '2026-11-20' },
+      topSelling: [
+        {
+          productId: 1,
+          sku: 'SKU-1',
+          name: 'Sản phẩm dương',
+          soldQuantity: 2,
+          returnedQuantity: 0,
+          netQuantity: 2,
+          revenue: 100_000,
+        },
+        {
+          productId: 2,
+          sku: 'SKU-2',
+          name: 'Sản phẩm âm',
+          soldQuantity: 0,
+          returnedQuantity: 3,
+          netQuantity: -3,
+          revenue: -42_000,
+        },
+      ],
+      slowSelling: [],
+    });
+
+    render(
+      <MemoryRouter>
+        <DashboardPage />
+      </MemoryRouter>,
+    );
+
+    const branchSection = screen
+      .getByRole('heading', { name: 'Doanh thu theo chi nhánh' })
+      .closest('section')!;
+    expect(await within(branchSection).findByText('-42.000 đ')).toBeTruthy();
+    const branchRows = branchSection.querySelectorAll('li');
+    const negBranchBar = branchRows[1]?.querySelector('.gm-dashboard__rank-bar') as HTMLElement;
+    expect(negBranchBar.style.width).toBe('0%');
+
+    const topSection = screen
+      .getByRole('heading', { name: 'Top sản phẩm bán chạy' })
+      .closest('section')!;
+    expect(await within(topSection).findByText('-3')).toBeTruthy();
+    const productRows = topSection.querySelectorAll('li');
+    const negProductBar = productRows[1]?.querySelector('.gm-dashboard__rank-bar') as HTMLElement;
+    expect(negProductBar.style.width).toBe('0%');
+
+    // Restore default mock branches for subsequent tests
+    scopeState.branches = [branch];
   });
 });

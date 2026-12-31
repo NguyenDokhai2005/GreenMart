@@ -254,7 +254,7 @@ function DashboardPage() {
                       <span
                         className="gm-dashboard__rank-bar"
                         style={{
-                          width: `${maxBranchRevenue > 0 ? (item.revenue / maxBranchRevenue) * 100 : 0}%`,
+                          width: `${maxBranchRevenue > 0 ? (Math.max(0, item.revenue) / maxBranchRevenue) * 100 : 0}%`,
                         }}
                       />
                     </span>
@@ -293,7 +293,7 @@ function DashboardPage() {
                     <span
                       className="gm-dashboard__rank-bar"
                       style={{
-                        width: `${maxTopProduct > 0 ? (item.netQuantity / maxTopProduct) * 100 : 0}%`,
+                        width: `${maxTopProduct > 0 ? (Math.max(0, item.netQuantity) / maxTopProduct) * 100 : 0}%`,
                       }}
                     />
                   </span>
