@@ -85,6 +85,10 @@ services:
       CHANNEL_WEB_SECRET: ${CHANNEL_WEB_SECRET:?Set CHANNEL_WEB_SECRET}
       CHANNEL_MARKET_SECRET: ${CHANNEL_MARKET_SECRET:?Set CHANNEL_MARKET_SECRET}
       STATE_FILE: /data/state.json
+      CATALOG_DB_HOST: postgres
+      CATALOG_DB_NAME: ${POSTGRES_DB}
+      CATALOG_DB_USER: ${CATALOG_DB_USER:-}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:-}
     ports: ['127.0.0.1:8090:8090']
     volumes: [mockdata:/data]
     depends_on:

@@ -3,6 +3,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createCatalog } from './catalog.js';
 import { eventHeaders } from './event-signature.js';
 
 const channels = ['WEB', 'MARKET'];
@@ -40,7 +41,7 @@ async function readBody(request) {
 
 export class ConnectorConfigurationError extends Error {}
 
-export function createConnector({ backendUrl, secrets, stateFile, fetchImpl = fetch }) {
+export function createConnector({ backendUrl, secrets, stateFile, fetchImpl = fetch, catalogProvider = null }) {
   const missing = channels.filter(channel => !secrets?.[channel]?.trim() || secrets[channel] === 'change-me');
   if (missing.length) {
     throw new ConnectorConfigurationError(`Chưa cấu hình ${missing.map(channel => `CHANNEL_${channel}_SECRET`).join(', ')}. `
@@ -71,8 +72,14 @@ export function createConnector({ backendUrl, secrets, stateFile, fetchImpl = fe
       const path = new URL(request.url, 'http://localhost').pathname;
       if (request.method === 'GET' && path === '/healthz') return respond(response, 200, { status: 'UP' }, traceId);
       if (request.method === 'GET' && path === '/') {
-        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
         return response.end(readFileSync(new URL('../public/index.html', import.meta.url)));
+      }
+      const catalogMatch = /^\/demo\/(WEB|MARKET)\/catalog$/.exec(path);
+      if (request.method === 'GET' && catalogMatch) {
+        if (!catalogProvider) return respond(response, 503, { message: 'Chưa cấu hình danh mục sản phẩm. Có thể nhập SKU thủ công.' }, traceId);
+        try { return respond(response, 200, { items: await catalogProvider(catalogMatch[1]) }, traceId); }
+        catch { return respond(response, 503, { message: 'Không tải được danh mục. Thử lại hoặc nhập SKU thủ công.' }, traceId); }
       }
       if (request.method === 'GET' && path === '/mock/state') return respond(response, 200, state, traceId);
       const eventRoute = /^\/demo\/(WEB|MARKET)\/orders\/([^/]+)\/events$/.exec(path);
@@ -156,7 +163,7 @@ export function createConnector({ backendUrl, secrets, stateFile, fetchImpl = fe
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const server = createConnector({ backendUrl: process.env.BACKEND_URL || 'http://backend:8080',
+    const server = createConnector({ catalogProvider: createCatalog(), backendUrl: process.env.BACKEND_URL || 'http://backend:8080',
       secrets: { WEB: process.env.CHANNEL_WEB_SECRET, MARKET: process.env.CHANNEL_MARKET_SECRET },
       stateFile: process.env.STATE_FILE || '/data/state.json' });
     server.listen(Number(process.env.PORT || 8090), '0.0.0.0');

@@ -125,3 +125,26 @@ test('CLI exits with a clear configuration message when example secrets are unch
   assert.match(result.stderr, /openssl rand -hex 32/);
   assert.equal(result.stdout, '');
 });
+
+test('catalog is channel-scoped and returns mapped product fields', async t => {
+  const requested = [];
+  const app = createConnector({ backendUrl: 'http://127.0.0.1:1', secrets,
+    catalogProvider: async channel => { requested.push(channel); return [{externalSku: channel + '-SKU', internalSku:'SKU', productId:1, name:'Sữa', unit:'Hộp', unitPrice:29000}]; } });
+  const base = await start(app); close(t, app);
+  for (const channel of ['WEB','MARKET']) {
+    const response = await fetch(`${base}/demo/${channel}/catalog`);
+    assert.equal(response.status, 200);
+    const data = await response.json(); assert.equal(data.items[0].externalSku, channel+'-SKU');
+    assert.equal(data.items[0].unitPrice,29000);
+  }
+  assert.deepEqual(requested,['WEB','MARKET']);
+  assert.equal((await fetch(`${base}/demo/OTHER/catalog`)).status,404);
+});
+test('catalog failures and missing config do not expose database errors', async t => {
+  for (const catalogProvider of [null, async()=>{throw Error('secret-db-password');}]) {
+    const app=createConnector({backendUrl:'http://127.0.0.1:1',secrets,catalogProvider});
+    const base=await start(app); close(t,app);
+    const response=await fetch(`${base}/demo/WEB/catalog`);
+    assert.equal(response.status,503); assert.ok(!(await response.text()).includes('secret-db-password'));
+  }
+});
