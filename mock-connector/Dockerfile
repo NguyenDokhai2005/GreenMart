@@ -3,6 +3,8 @@ WORKDIR /app
 ENV NODE_ENV=production PORT=8090 STATE_FILE=/data/state.json
 COPY --chown=node:node package.json package-lock.json ./
 RUN npm ci --omit=dev
+# Runtime uses node directly; remove npm and its bundled build-only dependencies.
+RUN npm uninstall -g npm
 COPY --chown=node:node src ./src
 COPY --chown=node:node public ./public
 RUN mkdir /data && chown node:node /data
