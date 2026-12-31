@@ -361,7 +361,7 @@ Hệ thống có 10 use case chính; 3 use case quan trọng nhất được đ�
 | BR-15 | Tích hợp | Tồn đẩy ra kênh = tổng khả dụng của các chi nhánh phục vụ kênh − tồn an toàn (mặc định 2), không âm; kênh bỏ qua bản cập nhật có số phiên bản cũ hơn |
 | BR-16 | Tồn kho | Chuyển kho: tồn nguồn giảm khi xuất, tồn đích tăng theo số thực nhận; chênh lệch ghi trên phiếu và vào báo cáo hao hụt |
 | BR-17 | Tồn kho | Kiểm kê điều chỉnh bằng chênh lệch so với số đã chụp lúc tạo phiếu, không ghi đè trực tiếp |
-| BR-18 | Báo cáo | Doanh thu và dữ liệu dự báo chỉ tính đơn COMPLETED theo ngày hoàn tất; trả hàng trừ vào ngày trả; đơn CANCELLED, EXPIRED, REJECTED không tính |
+| BR-18 | Báo cáo | Doanh thu và dữ liệu dự báo giữ lịch sử bán của đơn đã hoàn tất (COMPLETED và RETURNED) theo `completed_at` tại chi nhánh bán; chỉ trừ phiếu trả APPROVED theo `approved_at` tại chi nhánh nhận trả (không trừ DRAFT/CANCELLED); đơn chưa hoàn tất (NEW, RESERVED, CONFIRMED, CANCELLED, EXPIRED, REJECTED) không tính. Bán và hoàn toàn bộ cùng kỳ có đóng góp thuần 0đ; hoàn kỳ sau chỉ giảm kỳ trả; doanh thu thuần âm là hợp lệ (#517) |
 | BR-19 | Bán hàng | Thu ngân không sửa được giá trên đơn; giảm giá ngoài chương trình chỉ QL chi nhánh làm và phải nhập lý do |
 
 ## 7. Yêu cầu dữ liệu
@@ -525,3 +525,4 @@ Các giá trị dưới đây đang là giả định của nhóm; khi giảng v
 | 1.0 | 27/10/2026 | BA/Lead | Phiên bản đầu tiên: 42 yêu cầu chức năng, 14 phi chức năng, 19 quy tắc nghiệp vụ, 10 use case, 6 tiêu chí nghiệm thu |
 | 1.1 | 28/10/2026 | BA/Lead | Mục 7.1: `inventory_transaction` ghi riêng `delta_on_hand`/`on_hand_after` và `delta_reserved`/`reserved_after` thay cho `quantity`/`balance_after` (theo migration V1, PR #201) |
 | 1.2 | 31/10/2026 | BA/Lead | Mục 7.1: `return_document` thêm `created_at`, `approved_at` (kiểm tra hạn trả 7 ngày BR-10, ghi nhận ngày trả cho BR-18); `stock_document` thêm `approved_at`, `received_at`. Áp dụng bằng migration V4 |
+| 1.3 | 25/11/2026 | SV06 / chờ Lead duyệt PR | Cập nhật BR-18 theo quyết định nghiệp vụ #517: báo cáo doanh thu, top sản phẩm và dữ liệu dự báo giữ lịch sử bán của đơn COMPLETED và RETURNED theo `completed_at` tại chi nhánh bán; chỉ trừ phiếu trả APPROVED theo `approved_at` tại chi nhánh nhận trả (chờ Lead review PR) |

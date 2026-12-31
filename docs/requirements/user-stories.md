@@ -397,7 +397,7 @@ Là **quản lý chi nhánh**, tôi muốn xem danh sách cảnh báo tồn th�
 
 Là **chủ chuỗi**, tôi muốn xem doanh thu theo ngày và chi nhánh để nắm tình hình kinh doanh. *(DASH-01)*
 
-1. **Given** đơn COMPLETED và trả hàng, **When** xem dashboard 30 ngày, **Then** doanh thu tính theo ngày hoàn tất, trả hàng trừ vào ngày trả (BR-18); lọc được theo chi nhánh, kênh.
+1. **Given** đơn đã hoàn tất (COMPLETED và RETURNED) và phiếu trả APPROVED, **When** xem dashboard 30 ngày, **Then** doanh thu tính theo ngày hoàn tất (`completed_at`) tại chi nhánh bán, trừ trả hàng theo ngày duyệt (`approved_at`) tại chi nhánh nhận trả (BR-18, #517); lọc được theo chi nhánh, kênh.
 
 ### #98 · Danh sách cảnh báo tồn thấp
 
@@ -409,7 +409,7 @@ Là **quản lý chi nhánh**, tôi muốn xem danh sách cảnh báo tồn th�
 
 Là **chủ chuỗi**, tôi muốn lấy báo cáo doanh thu và top sản phẩm qua API để dashboard hiển thị đúng. *(DASH-01, DASH-02, BR-18)*
 
-1. **Given** đơn COMPLETED và trả hàng, **When** gọi `/reports/revenue?groupBy=day`, **Then** doanh thu theo ngày hoàn tất, trừ trả hàng theo ngày trả.
+1. **Given** đơn đã hoàn tất (COMPLETED và RETURNED) và phiếu trả APPROVED, **When** gọi `/reports/revenue?groupBy=day`, **Then** doanh thu bán tính theo ngày hoàn tất (`completed_at`), trừ phiếu trả APPROVED theo ngày duyệt (`approved_at`); bán và hoàn hết cùng kỳ có đóng góp thuần 0đ.
 2. **Given** gọi `/reports/top-products`, **When** tháng 11, **Then** top 10 bán chạy và chậm theo số lượng ròng.
 
 ## Dữ liệu và dự báo
@@ -438,7 +438,7 @@ Là **hội đồng**, tôi muốn chạy seed một lệnh và đếm đúng s�
 
 Là **mô hình dự báo**, tôi muốn có bảng bán ròng theo ngày × sản phẩm × chi nhánh để học đúng nhu cầu. *(AI-02, BR-18)*
 
-1. **Given** đơn COMPLETED ngày D và trả hàng ngày D+2, **When** tổng hợp, **Then** `qty_sold` ngày D, `qty_returned` ngày D+2 (theo `approved_at` phiếu trả), `qty_net` đúng.
+1. **Given** đơn đã hoàn tất (COMPLETED và RETURNED) ngày D và phiếu trả APPROVED ngày D+2, **When** tổng hợp, **Then** `qty_sold` ngày D, `qty_returned` ngày D+2 (theo `approved_at` phiếu trả), `qty_net` đúng.
 2. **Given** ngày không bán, **When** tổng hợp, **Then** có dòng 0; ngày hết hàng có cờ `stockout`; ngày có KM có cờ và % giảm.
 3. **Given** đơn CANCELLED, EXPIRED, REJECTED, **When** tổng hợp, **Then** không tính.
 

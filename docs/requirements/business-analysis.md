@@ -423,7 +423,7 @@ Dự báo chạy lúc 02:00 hằng đêm cho từng sản phẩm × chi nhánh, 
 
 | Dữ liệu                              | Quy tắc                                                                            |
 |--------------------------------------|------------------------------------------------------------------------------------|
-| Lượng bán ngày                       | Tính từ đơn COMPLETED theo ngày hoàn tất, trừ số trả hàng (bán ròng); gồm mọi kênh |
+| Lượng bán ngày                       | Tính từ đơn đã hoàn tất (COMPLETED và RETURNED) theo `completed_at` tại chi nhánh bán, trừ phiếu trả APPROVED theo `approved_at` tại chi nhánh nhận trả (bán ròng); gồm mọi kênh |
 | Ngày không có giao dịch              | Ghi 0, không bỏ trống                                                              |
 | Ngày hết hàng (khả dụng = 0 cả ngày) | Đánh dấu stockout; không dùng làm nhãn huấn luyện vì nhu cầu thật bị che           |
 | Khuyến mại                           | Cờ có KM và mức giảm % theo ngày × sản phẩm × chi nhánh                            |
@@ -465,17 +465,22 @@ Dự báo chạy lúc 02:00 hằng đêm cho từng sản phẩm × chi nhánh, 
 
 ## 10. Chỉ số báo cáo và dashboard
 
-Mọi chỉ số doanh thu tính từ đơn COMPLETED theo ngày hoàn tất, trừ phần trả hàng theo ngày trả; định nghĩa thống nhất để frontend, backend và báo cáo cho cùng một con số.
+Mọi chỉ số doanh thu giữ lịch sử bán của đơn đã hoàn tất (**COMPLETED và RETURNED**) theo `completed_at` tại chi nhánh bán, trừ phần hoàn trả của phiếu **APPROVED** theo `approved_at` tại chi nhánh nhận trả (không trừ DRAFT/CANCELLED); định nghĩa thống nhất để frontend, backend và báo cáo cho cùng một con số (#517).
+
+- Bán và hoàn toàn bộ trong cùng kỳ có đóng góp thuần **0đ**; hoàn ở kỳ sau chỉ giảm kỳ trả, không xóa doanh thu lịch sử của kỳ bán trước.
+- Doanh thu thuần âm toàn kỳ hoặc tại chi nhánh nhận trả vẫn hợp lệ khi hoàn tiền cho đơn kỳ trước hoặc đơn mua ở chi nhánh khác — không ép báo cáo về không âm.
+- `Số đơn` đếm các giao dịch đã hoàn tất (kể cả sau đó chuyển sang RETURNED); `Số phiếu trả` là chỉ số riêng (đếm phiếu APPROVED).
+- Doanh thu bán thuộc chi nhánh bán; tiền hoàn thuộc chi nhánh nhận trả theo bộ lọc hiện hành; tổng toàn chuỗi đối soát chính xác.
 
 | Chỉ số                 | Công thức                                                                         | Bộ lọc                       | Ai xem       |
 |------------------------|-----------------------------------------------------------------------------------|------------------------------|--------------|
-| Doanh thu gộp          | Σ thành tiền dòng (trước khuyến mại) của đơn COMPLETED                            | Ngày, chi nhánh, kênh        | Owner, QL CN |
+| Doanh thu gộp          | Σ thành tiền dòng (trước khuyến mại) của đơn COMPLETED và RETURNED                | Ngày, chi nhánh, kênh        | Owner, QL CN |
 | Chiết khấu             | Σ giảm dòng + Σ giảm cấp đơn                                                      | Ngày, chi nhánh, kênh, mã KM | Owner, QL CN |
-| Doanh thu thuần        | Doanh thu gộp − chiết khấu − tiền hoàn trả hàng                                   | Ngày, chi nhánh, kênh        | Owner, QL CN |
-| Số đơn                 | Số đơn COMPLETED                                                                  | Ngày, chi nhánh, kênh        | Owner, QL CN |
+| Doanh thu thuần        | Doanh thu bán − tiền hoàn trả của phiếu APPROVED (có thể âm)                      | Ngày, chi nhánh, kênh        | Owner, QL CN |
+| Số đơn                 | Số đơn đã hoàn tất (COMPLETED và RETURNED); số phiếu trả APPROVED là chỉ số riêng | Ngày, chi nhánh, kênh        | Owner, QL CN |
 | Giá trị đơn trung bình | Doanh thu thuần / số đơn                                                          | Ngày, chi nhánh, kênh        | Owner, QL CN |
 | Lợi nhuận gộp          | Doanh thu thuần − Σ(SL bán ròng × giá vốn tại thời điểm bán)                      | Ngày, chi nhánh, danh mục    | Owner        |
-| Top sản phẩm           | Xếp theo SL bán ròng hoặc doanh thu thuần, 10 đầu và 10 cuối                      | Khoảng ngày, chi nhánh       | Owner, QL CN |
+| Top sản phẩm           | Xếp theo SL bán ròng (đơn COMPLETED/RETURNED trừ phiếu trả APPROVED), đối soát với báo cáo doanh thu | Khoảng ngày, chi nhánh       | Owner, QL CN |
 | Tỷ lệ hủy online       | Đơn CANCELLED + EXPIRED + REJECTED / tổng đơn online nhận                         | Ngày, kênh                   | Owner        |
 | Giá trị tồn kho        | Σ on_hand × giá vốn bình quân                                                     | Chi nhánh, danh mục          | Owner, QL CN |
 | Hao hụt                | Σ giá trị xuất hủy + chênh lệch âm của chuyển kho và kiểm kê                      | Tháng, chi nhánh, lý do      | Owner, QL CN |

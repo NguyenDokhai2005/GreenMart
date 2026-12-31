@@ -42,7 +42,7 @@ public class ReportQueryRepository {
                 .addValue("toTs", toTsExclusive);
 
         var where = new ArrayList<String>();
-        where.add("o.status = 'COMPLETED'");
+        where.add("o.status IN ('COMPLETED', 'RETURNED')");
         where.add("o.completed_at >= :fromTs");
         where.add("o.completed_at < :toTs");
 
@@ -158,7 +158,7 @@ public class ReportQueryRepository {
                 .addValue("limit", limit);
 
         var salesWhere = new ArrayList<String>();
-        salesWhere.add("o.status = 'COMPLETED'");
+        salesWhere.add("o.status IN ('COMPLETED', 'RETURNED')");
         salesWhere.add("o.completed_at >= :fromTs");
         salesWhere.add("o.completed_at < :toTs");
 

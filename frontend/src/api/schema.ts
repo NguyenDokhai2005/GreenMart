@@ -1102,7 +1102,11 @@ export interface paths {
     };
     /**
      * Báo cáo doanh thu theo thời gian
-     * @description Doanh thu chỉ tính đơn COMPLETED theo ngày hoàn tất; trả hàng trừ vào ngày trả (BR-18, DASH-01).
+     * @description Doanh thu bán tính các đơn đã hoàn tất (COMPLETED và RETURNED) theo `completed_at` tại chi nhánh bán.
+     *     Chỉ trừ phiếu trả APPROVED theo `approved_at` tại chi nhánh nhận trả; không trừ DRAFT/CANCELLED (BR-18, DASH-01, #517).
+     *     Bán và hoàn toàn bộ trong cùng kỳ có đóng góp thuần 0đ; hoàn ở kỳ sau chỉ giảm kỳ trả, không xóa doanh thu lịch sử kỳ bán trước.
+     *     Doanh thu thuần âm toàn kỳ hoặc tại chi nhánh nhận trả vẫn hợp lệ khi tiền hoàn vượt doanh thu bán trong kỳ.
+     *     `totalOrders`/`orderCount` đếm số đơn đã hoàn tất (kể cả sau đó RETURNED); `totalReturns`/`returnCount` đếm riêng số phiếu trả APPROVED.
      *     Hỗ trợ gom nhóm theo ngày (day), tuần (week), tháng (month).
      *     Khoảng báo cáo tính cả ngày đầu và ngày cuối. Với day, tối đa 366 ngày. Với week và month,
      *     ngày cuối phải trước ngày tròn 5 năm tính từ ngày đầu. Ngày báo cáo thuộc năm 0001 đến 9999.
@@ -1126,7 +1130,10 @@ export interface paths {
     };
     /**
      * Top sản phẩm bán chạy và bán chậm
-     * @description Top sản phẩm theo số lượng ròng (bán trừ trả) trong kỳ báo cáo (DASH-02, BR-18).
+     * @description Top sản phẩm theo số lượng ròng (bán trừ trả) trong kỳ báo cáo (DASH-02, BR-18, #517).
+     *     Đồng nhất quy tắc với `/reports/revenue`: lượng bán và doanh thu bán tính đơn COMPLETED và RETURNED theo `completed_at`
+     *     tại chi nhánh bán (phân bổ theo tổng thực thu của đơn); lượng trả và tiền hoàn trừ phiếu trả APPROVED theo `approved_at`
+     *     tại chi nhánh nhận trả (không trừ DRAFT/CANCELLED). Giá trị ròng âm hợp lệ khi hoàn vượt bán trong kỳ.
      *     Khi không truyền month, from hoặc to, kỳ báo cáo là từ đầu tháng hiện tại đến hôm nay.
      *     Nếu truyền month, tháng báo cáo được ưu tiên hơn from và to.
      *     Kỳ báo cáo tối đa 366 ngày tính cả ngày đầu và ngày cuối, thuộc năm 0001 đến 9999.
@@ -2515,27 +2522,27 @@ export interface components {
     RevenueSummary: {
       /**
        * Format: int64
-       * @description Tổng doanh thu bán (VND)
+       * @description Tổng doanh thu bán của đơn COMPLETED và RETURNED theo ngày hoàn tất (VND)
        */
       totalGrossRevenue: number;
       /**
        * Format: int64
-       * @description Tổng tiền hoàn trả (VND)
+       * @description Tổng tiền hoàn trả từ phiếu APPROVED theo ngày duyệt (VND)
        */
       totalReturnAmount: number;
       /**
        * Format: int64
-       * @description Doanh thu thuần (VND)
+       * @description Doanh thu thuần = doanh thu bán - tiền hoàn trả (có thể âm
        */
       totalNetRevenue: number;
       /**
        * Format: int64
-       * @description Tổng số đơn hoàn tất
+       * @description Tổng số đơn đã hoàn tất (gồm COMPLETED và RETURNED)
        */
       totalOrders: number;
       /**
        * Format: int64
-       * @description Tổng số phiếu trả duyệt
+       * @description Tổng số phiếu trả đã duyệt (APPROVED)
        */
       totalReturns: number;
     };
@@ -2544,22 +2551,28 @@ export interface components {
       date: string;
       /**
        * Format: int64
-       * @description Doanh thu ròng sau trừ trả hàng
+       * @description Doanh thu thuần sau trừ hoàn trả đã duyệt (có thể âm)
        */
       revenue: number;
       /**
        * Format: int64
-       * @description Doanh thu bán
+       * @description Doanh thu bán của đơn COMPLETED và RETURNED theo ngày hoàn tất
        */
       grossRevenue: number;
       /**
        * Format: int64
-       * @description Tiền trả hàng
+       * @description Tiền hoàn trả từ phiếu APPROVED theo ngày duyệt
        */
       returnAmount: number;
-      /** Format: int64 */
+      /**
+       * Format: int64
+       * @description Số đơn đã hoàn tất (gồm COMPLETED và RETURNED)
+       */
       orderCount: number;
-      /** Format: int64 */
+      /**
+       * Format: int64
+       * @description Số phiếu trả đã duyệt (APPROVED)
+       */
       returnCount: number;
     };
     RevenueReportResponse: {
@@ -2574,22 +2587,22 @@ export interface components {
       categoryName?: string | null;
       /**
        * Format: int64
-       * @description Số lượng đã bán
+       * @description Số lượng đã bán từ đơn COMPLETED và RETURNED theo ngày hoàn tất
        */
       soldQuantity: number;
       /**
        * Format: int64
-       * @description Số lượng đã trả
+       * @description Số lượng đã trả từ phiếu APPROVED theo ngày duyệt
        */
       returnedQuantity: number;
       /**
        * Format: int64
-       * @description Số lượng ròng (bán - trả)
+       * @description Số lượng ròng (bán - trả
        */
       netQuantity: number;
       /**
        * Format: int64
-       * @description Doanh thu từ sản phẩm (VND)
+       * @description Doanh thu thuần phân bổ từ sản phẩm (có thể âm
        */
       revenue: number;
     };
