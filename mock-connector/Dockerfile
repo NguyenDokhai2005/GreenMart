@@ -4,7 +4,8 @@ ENV NODE_ENV=production PORT=8090 STATE_FILE=/data/state.json
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src ./src
 COPY --chown=node:node public ./public
-RUN mkdir /data && chown node:node /data
+RUN mkdir /data && chown node:node /data \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 USER node
 EXPOSE 8090
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 CMD node -e "fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
