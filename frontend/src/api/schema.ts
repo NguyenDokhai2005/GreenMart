@@ -703,7 +703,7 @@ export interface paths {
      *
      *     - Thiếu tồn ở mọi chi nhánh phục vụ kênh → đơn vẫn được lưu ở REJECTED, trả **409** `INSUFFICIENT_STOCK`.
      *     - SKU kênh chưa ánh xạ → đơn lưu ở REJECTED, trả **422** `UNMAPPED_SKU`.
-     *     - Đơn giá ghi theo giá kênh (khách đã trả giá đó, BA E4); `shippingFee` chỉ để đối chiếu, không lưu (giao vận ngoài phạm vi).
+     *     - Đơn giá ghi theo giá kênh (khách đã trả giá đó, BA E4); `shippingFee` được lưu riêng trên đơn và cộng vào `total` (`total = subtotal - discount + shippingFee`). Hoàn tiền trả hàng và báo cáo doanh thu chỉ tính trên tiền hàng (không gồm `shippingFee`).
      */
     post: operations['receiveChannelOrder'];
     delete?: never;
@@ -1703,6 +1703,8 @@ export interface components {
       status: components['schemas']['OrderStatus'];
       /** @description Tổng số lượng hàng trong đơn */
       itemCount?: number;
+      /** @description Phí giao hàng (0 với đơn POS hoặc đơn không có phí) */
+      shippingFee?: components['schemas']['Money'];
       total: components['schemas']['Money'];
       /** Format: date-time */
       createdAt: string;
@@ -2188,7 +2190,7 @@ export interface components {
         quantity: number;
         unitPrice: components['schemas']['Money'];
       }[];
-      /** @description Chỉ để đối chiếu, không lưu */
+      /** @description Phí giao hàng do kênh gửi (mặc định 0 nếu không gửi), lưu riêng trên đơn và cộng vào total */
       shippingFee?: components['schemas']['Money'];
       paymentMethod: components['schemas']['ChannelPaymentMethod'];
     };
