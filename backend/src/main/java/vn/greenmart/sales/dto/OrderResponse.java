@@ -26,6 +26,7 @@ public record OrderResponse(
     Long orderDiscount,
     Long manualDiscount,
     Long discount,
+    Long shippingFee,
     List<PaymentResponse> payments,
     Instant reservedUntil,
     String statusReason,

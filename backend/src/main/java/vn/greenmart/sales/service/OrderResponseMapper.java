@@ -139,6 +139,7 @@ public class OrderResponseMapper {
                 orderDiscount,
                 manualDiscount,
                 order.getDiscount(),
+                order.getShippingFee() != null ? order.getShippingFee() : 0L,
                 paymentResponses,
                 order.getReservedUntil(),
                 null,

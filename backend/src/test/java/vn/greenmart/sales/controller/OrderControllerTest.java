@@ -130,7 +130,7 @@ class OrderControllerTest {
                 OrderStatus.COMPLETED, 1, 180000L,
                 Instant.now(), Instant.now(), null,
                 Collections.emptyList(), null, null,
-                180000L, 0L, 0L, 0L, 0L,
+                180000L, 0L, 0L, 0L, 0L, 0L,
                 Collections.emptyList(), null, null, null
         );
 
@@ -165,7 +165,7 @@ class OrderControllerTest {
                 OrderStatus.COMPLETED, 1, 180000L,
                 Instant.now(), Instant.now(), null,
                 Collections.emptyList(), null, null,
-                180000L, 0L, 0L, 0L, 0L,
+                180000L, 0L, 0L, 0L, 0L, 0L,
                 Collections.emptyList(), null, null, null
         );
 

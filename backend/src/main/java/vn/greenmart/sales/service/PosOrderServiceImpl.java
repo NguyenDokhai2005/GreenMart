@@ -493,6 +493,7 @@ public class PosOrderServiceImpl implements PosOrderService {
                 orderDiscount,
                 manualDiscount,
                 order.getDiscount(),
+                order.getShippingFee() != null ? order.getShippingFee() : 0L,
                 paymentResponses,
                 order.getReservedUntil(),
                 null,

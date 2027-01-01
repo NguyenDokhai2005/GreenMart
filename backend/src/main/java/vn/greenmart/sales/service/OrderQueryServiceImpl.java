@@ -77,7 +77,7 @@ public class OrderQueryServiceImpl implements OrderQueryService {
             SELECT o.id, o.code, sc.code AS channel_code, o.external_order_id,
                    b.id AS branch_id, b.code AS branch_code, b.name AS branch_name,
                    c.id AS customer_id, c.phone AS customer_phone, c.name AS customer_name,
-                   o.status, o.total, o.created_at, o.completed_at,
+                   o.status, o.shipping_fee, o.total, o.created_at, o.completed_at,
                    COALESCE((SELECT SUM(oi.quantity) FROM order_item oi WHERE oi.order_id = o.id), 0) AS item_count
             FROM sales_order o
             JOIN sales_channel sc ON sc.id = o.channel_id
@@ -187,7 +187,7 @@ public class OrderQueryServiceImpl implements OrderQueryService {
             SELECT o.id, o.code, sc.code AS channel_code, o.external_order_id,
                    b.id AS branch_id, b.code AS branch_code, b.name AS branch_name,
                    c.id AS customer_id, c.phone AS customer_phone, c.name AS customer_name,
-                   o.status, o.total, o.created_at, o.completed_at,
+                   o.status, o.shipping_fee, o.total, o.created_at, o.completed_at,
                    COALESCE((SELECT SUM(oi.quantity) FROM order_item oi WHERE oi.order_id = o.id), 0) AS item_count
         """ + fromAndJoin + whereClause + orderByClause + " LIMIT ? OFFSET ?";
 
@@ -236,6 +236,7 @@ public class OrderQueryServiceImpl implements OrderQueryService {
                 customerRef,
                 rs.getString("status"),
                 rs.getInt("item_count"),
+                rs.getLong("shipping_fee"),
                 rs.getLong("total"),
                 createdTs != null ? createdTs.toInstant() : null,
                 completedTs != null ? completedTs.toInstant() : null

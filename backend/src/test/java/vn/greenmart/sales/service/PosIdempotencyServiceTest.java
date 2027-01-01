@@ -92,7 +92,7 @@ class PosIdempotencyServiceTest {
                 OrderStatus.COMPLETED, 2, 200700L,
                 Instant.now(), Instant.now(), null,
                 Collections.emptyList(), null, null,
-                200700L, 0L, 0L, 0L, 0L,
+                200700L, 0L, 0L, 0L, 0L, 0L,
                 Collections.emptyList(), null, null, null
         );
     }

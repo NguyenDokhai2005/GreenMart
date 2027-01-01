@@ -525,6 +525,7 @@ public class OnlineOrderServiceImpl implements OnlineOrderService {
                 base.createdAt(), base.completedAt(), base.createdBy(), base.items(),
                 base.orderPromotion(), base.manualDiscountReason(), base.subtotal(),
                 base.itemDiscount(), base.orderDiscount(), base.manualDiscount(), base.discount(),
+                base.shippingFee(),
                 base.payments(), base.reservedUntil(), statusReason, statusNote
         );
     }
