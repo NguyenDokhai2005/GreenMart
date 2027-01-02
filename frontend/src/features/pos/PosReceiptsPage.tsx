@@ -7,6 +7,7 @@ import { useActiveBranch } from '../auth/useActiveBranch';
 import type { PosPageProps } from '../../layouts/pos/PosPlaceholderPage';
 import { PosPageError } from '../../layouts/pos/PosRouteContent';
 import { discountMoney, money } from './posMoney';
+import CustomerReceiptSummary from './CustomerReceiptSummary';
 import './posReceipts.css';
 
 type SummaryPage = components['schemas']['OrderSummaryPage'];
@@ -22,14 +23,24 @@ const dateTime = (value: string) =>
     timeStyle: 'short',
   }).format(new Date(value));
 
-function Receipt({ order, onBack }: { order: PosOrder; onBack: () => void }) {
+function Receipt({
+  order,
+  onBack,
+  onHistory,
+  backLabel,
+}: {
+  order: PosOrder;
+  onBack: () => void;
+  onHistory: (customerId: number) => void;
+  backLabel: string;
+}) {
   const payment = order.payments.find((item) => item.status === 'PAID');
 
   return (
     <>
       <div className="pos-receipts__actions">
         <Button variant="secondary" onClick={onBack}>
-          Danh sách hóa đơn
+          {backLabel}
         </Button>
         <Button onClick={() => window.print()}>In hóa đơn</Button>
       </div>
@@ -38,6 +49,7 @@ function Receipt({ order, onBack }: { order: PosOrder; onBack: () => void }) {
           <strong>GreenMart</strong>
           <h2>HÓA ĐƠN BÁN HÀNG</h2>
           <p>{order.code}</p>
+          {order.status === 'RETURNED' && <small>Đã trả hàng</small>}
           <small>{dateTime(order.completedAt ?? order.createdAt)}</small>
         </header>
         <dl className="pos-receipts__identity">
@@ -55,7 +67,12 @@ function Receipt({ order, onBack }: { order: PosOrder; onBack: () => void }) {
             <div>
               <dt>Khách hàng</dt>
               <dd>
-                {order.customer.name} · {order.customer.phone}
+                {order.customer.name} · {order.customer.phone}{' '}
+                <span className="pos-receipts__history-action">
+                  <Button variant="secondary" onClick={() => onHistory(order.customer!.id)}>
+                    Xem tổng hợp hóa đơn
+                  </Button>
+                </span>
               </dd>
             </div>
           )}
@@ -146,10 +163,14 @@ function ReceiptDetail({
   orderId,
   branchId,
   onBack,
+  onHistory,
+  customerId,
 }: {
   orderId: number;
   branchId: number;
   onBack: () => void;
+  onHistory: (customerId: number) => void;
+  customerId?: number;
 }) {
   const [state, setState] = useState<LoadState<PosOrder>>({ status: 'loading', key: '' });
   const [attempt, setAttempt] = useState(0);
@@ -177,7 +198,8 @@ function ReceiptDetail({
     state.status === 'ready' &&
     (state.data.branch.id !== branchId ||
       state.data.channel !== 'POS' ||
-      state.data.status !== 'COMPLETED')
+      (state.data.status !== 'COMPLETED' && state.data.status !== 'RETURNED') ||
+      (customerId !== undefined && state.data.customer?.id !== customerId))
   ) {
     return (
       <ErrorState message="Không thể in đơn này tại chi nhánh POS đang chọn." onRetry={onBack} />
@@ -190,7 +212,14 @@ function ReceiptDetail({
       onRetry={() => setAttempt((value) => value + 1)}
       skeleton={<Skeleton lines={8} />}
     >
-      {!loading && state.status === 'ready' && <Receipt order={state.data} onBack={onBack} />}
+      {!loading && state.status === 'ready' && (
+        <Receipt
+          order={state.data}
+          onBack={onBack}
+          onHistory={onHistory}
+          backLabel={customerId ? 'Tổng hợp hóa đơn' : 'Danh sách hóa đơn'}
+        />
+      )}
     </AsyncBlock>
   );
 }
@@ -305,9 +334,25 @@ function ReceiptList({ branchId, onOpen }: { branchId: number; onOpen: (id: numb
 export default function PosReceiptsPage({ item }: PosPageProps) {
   const branch = useActiveBranch();
   const [params, setParams] = useSearchParams();
-  const rawOrderId = params.get('orderId');
-  const orderId = rawOrderId && /^\d+$/.test(rawOrderId) ? Number(rawOrderId) : null;
+  function readId(name: string) {
+    const value = params.get(name);
+    const id = value && /^\d+$/.test(value) ? Number(value) : 0;
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  }
+  const orderId = readId('orderId');
+  const customerId = readId('customerId');
+  const sourceOrderId = readId('sourceOrderId');
+  const invalid = ['orderId', 'customerId', 'sourceOrderId'].some(
+    (name) => params.has(name) && !readId(name),
+  );
   const branchId = branch.state.status === 'active' ? branch.state.branch.id : 0;
+
+  function openHistory(id: number) {
+    setParams({
+      customerId: String(id),
+      ...(orderId ? { sourceOrderId: String(orderId) } : {}),
+    });
+  }
 
   return (
     <section className="pos-receipts" aria-label={item.title}>
@@ -316,10 +361,42 @@ export default function PosReceiptsPage({ item }: PosPageProps) {
       </h1>
       {!branchId ? (
         <ErrorState message="Chưa chọn chi nhánh." />
-      ) : rawOrderId && (!orderId || !Number.isSafeInteger(orderId)) ? (
-        <ErrorState message="Mã hóa đơn không hợp lệ." />
+      ) : invalid ? (
+        <ErrorState
+          message="Mã hóa đơn hoặc khách hàng không hợp lệ."
+          onRetry={() => setParams({})}
+        />
       ) : orderId ? (
-        <ReceiptDetail orderId={orderId} branchId={branchId} onBack={() => setParams({})} />
+        <ReceiptDetail
+          orderId={orderId}
+          branchId={branchId}
+          customerId={customerId ?? undefined}
+          onHistory={openHistory}
+          onBack={() =>
+            setParams(
+              customerId
+                ? {
+                    customerId: String(customerId),
+                    ...(sourceOrderId ? { sourceOrderId: String(sourceOrderId) } : {}),
+                  }
+                : {},
+            )
+          }
+        />
+      ) : customerId ? (
+        <CustomerReceiptSummary
+          key={`${customerId}:${branchId}`}
+          customerId={customerId}
+          branchId={branchId}
+          onBack={() => setParams(sourceOrderId ? { orderId: String(sourceOrderId) } : {})}
+          onOpen={(id) =>
+            setParams({
+              customerId: String(customerId),
+              orderId: String(id),
+              ...(sourceOrderId ? { sourceOrderId: String(sourceOrderId) } : {}),
+            })
+          }
+        />
       ) : (
         <ReceiptList branchId={branchId} onOpen={(id) => setParams({ orderId: String(id) })} />
       )}
