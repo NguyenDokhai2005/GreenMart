@@ -247,6 +247,10 @@ function OnlineOrderDetailView({ orderId }: { orderId: number }) {
                       <dt>Tổng giảm giá</dt>
                       <dd>{money(data.discount)}</dd>
                     </div>
+                    <div>
+                      <dt>Phí giao hàng</dt>
+                      <dd>{money(data.shippingFee ?? 0)}</dd>
+                    </div>
                     <div className="online-order__total">
                       <dt>Tổng thanh toán</dt>
                       <dd>{money(data.total)}</dd>
