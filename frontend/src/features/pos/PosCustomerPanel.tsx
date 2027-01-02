@@ -39,6 +39,18 @@ export default function PosCustomerPanel({ customer, onChange }: PosCustomerPane
       (page) => {
         if (controller.signal.aborted) return;
         const match = page.content.find((item) => item.phone === lookupPhone);
+        if (match && !match.active) {
+          setLookup({
+            status: 'error',
+            error: {
+              status: 422,
+              code: 'CUSTOMER_INACTIVE',
+              message:
+                'Khách hàng đã ngừng hoạt động. Liên hệ Quản lý hoặc Chủ cửa hàng để kích hoạt lại.',
+            },
+          });
+          return;
+        }
         setLookup(match ? { status: 'found', customer: match } : { status: 'missing' });
       },
       (error: unknown) => {

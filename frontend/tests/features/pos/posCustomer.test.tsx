@@ -51,6 +51,16 @@ describe('POS customer', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it('never attaches an inactive customer returned by a lookup', async () => {
+    customers.mockResolvedValue({ content: [{ ...customer, active: false }] });
+    const onChange = vi.fn();
+    render(<PosCustomerPanel customer={null} onChange={onChange} />);
+    search(customer.phone);
+    expect(await screen.findByText(/Khách hàng đã ngừng hoạt động/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Gắn khách' })).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it.each(['0', '-1', 'abc', '1234567890'])('rejects invalid phone %s before requests', (phone) => {
     render(<PosCustomerPanel customer={null} onChange={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Số điện thoại'), { target: { value: phone } });

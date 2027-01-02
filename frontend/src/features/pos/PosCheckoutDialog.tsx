@@ -30,6 +30,7 @@ interface PosCheckoutDialogProps {
   manualDiscount?: components['schemas']['ManualDiscount'];
   onClose: () => void;
   onCompleted: () => void;
+  onCustomerInactive: () => void;
   onRequote: () => void;
   onQuoteChanged: (quote: Quote) => void;
   onStockConflict: (shortages: StockShortage[], message: string) => void;
@@ -69,6 +70,7 @@ export default function PosCheckoutDialog({
   manualDiscount,
   onClose,
   onCompleted,
+  onCustomerInactive,
   onRequote,
   onQuoteChanged,
   onStockConflict,
@@ -186,6 +188,7 @@ export default function PosCheckoutDialog({
   const errorCode = state.status === 'error' ? state.code : undefined;
   const changedQuote = state.status === 'error' ? state.changedQuote : undefined;
   const needsQuoteConfirmation = errorCode === 'TOTAL_CHANGED';
+  const customerInactive = errorCode === 'CUSTOMER_INACTIVE';
   const paymentFailed = errorCode === 'PAYMENT_FAILED' || errorCode === 'PAYMENT_TIMEOUT';
   const errorMessage = error?.message ?? 'Thanh toán chưa hoàn tất.';
   const itemCount = lines.reduce((sum, line) => sum + line.quantity, 0);
@@ -202,26 +205,33 @@ export default function PosCheckoutDialog({
       onConfirm={
         state.status === 'success'
           ? handleClose
-          : needsQuoteConfirmation
-            ? acceptChangedQuote
-            : () => void handleConfirm()
+          : customerInactive
+            ? () => {
+                onCustomerInactive();
+                onClose();
+              }
+            : needsQuoteConfirmation
+              ? acceptChangedQuote
+              : () => void handleConfirm()
       }
       onCancel={state.status === 'success' ? () => window.print() : undefined}
       confirmText={
         state.status === 'success'
           ? 'Đơn hàng mới'
-          : needsQuoteConfirmation
-            ? changedQuote
-              ? 'Xác nhận tổng mới'
-              : 'Xem lại báo giá'
-            : uncertain || paymentFailed
-              ? 'Thử lại'
-              : 'Hoàn tất'
+          : customerInactive
+            ? 'Đổi khách'
+            : needsQuoteConfirmation
+              ? changedQuote
+                ? 'Xác nhận tổng mới'
+                : 'Xem lại báo giá'
+              : uncertain || paymentFailed
+                ? 'Thử lại'
+                : 'Hoàn tất'
       }
       cancelText={state.status === 'success' ? 'In hóa đơn' : 'Quay lại'}
       busy={busy}
       closeDisabled={uncertain}
-      confirmDisabled={!needsQuoteConfirmation && !validCash}
+      confirmDisabled={!needsQuoteConfirmation && !customerInactive && !validCash}
     >
       {state.status === 'success' ? (
         <div className="pos-checkout__success" role="status">
@@ -229,8 +239,12 @@ export default function PosCheckoutDialog({
           <p className="pos-checkout__receipt-meta">
             {state.order.code} · {state.order.branch.code} · Thu ngân{' '}
             {state.order.createdBy?.fullName ?? '—'}
-            {state.order.customer && ` · Khách ${state.order.customer.name}`}
           </p>
+          {state.order.customer && (
+            <p className="pos-checkout__receipt-customer">
+              Khách hàng · {state.order.customer.name} · {state.order.customer.phone}
+            </p>
+          )}
           <ul className="pos-checkout__receipt-lines">
             {state.order.items.map((item) => (
               <li key={item.id}>
@@ -352,13 +366,15 @@ export default function PosCheckoutDialog({
               description={
                 uncertain
                   ? 'Chưa xác định được kết quả. Thử lại với cùng yêu cầu để tránh tạo đơn trùng.'
-                  : paymentFailed
-                    ? 'Giỏ hàng vẫn được giữ nguyên. Thử lại hoặc chọn phương thức khác.'
-                    : needsQuoteConfirmation
-                      ? 'Xác nhận tổng mới trước khi thử thanh toán lại. Giỏ hàng vẫn được giữ nguyên.'
-                      : requoteOnClose
-                        ? 'Quay lại giỏ hàng để cập nhật báo giá.'
-                        : 'Giỏ hàng vẫn được giữ nguyên.'
+                  : customerInactive
+                    ? 'Chọn khách khác hoặc bán cho khách lẻ. Giỏ hàng vẫn được giữ nguyên.'
+                    : paymentFailed
+                      ? 'Giỏ hàng vẫn được giữ nguyên. Thử lại hoặc chọn phương thức khác.'
+                      : needsQuoteConfirmation
+                        ? 'Xác nhận tổng mới trước khi thử thanh toán lại. Giỏ hàng vẫn được giữ nguyên.'
+                        : requoteOnClose
+                          ? 'Quay lại giỏ hàng để cập nhật báo giá.'
+                          : 'Giỏ hàng vẫn được giữ nguyên.'
               }
             />
           )}
