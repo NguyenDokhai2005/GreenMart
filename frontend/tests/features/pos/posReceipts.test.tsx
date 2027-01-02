@@ -4,8 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import PosReceiptsPage from '../../../src/features/pos/PosReceiptsPage';
 import { POS_NAVIGATION } from '../../../src/layouts/pos/posNavigation';
 
-const { listOrders, getOrder } = vi.hoisted(() => ({ listOrders: vi.fn(), getOrder: vi.fn() }));
-vi.mock('../../../src/api/client', () => ({ listOrders, getOrder }));
+const { listOrders, getOrder, request } = vi.hoisted(() => ({
+  listOrders: vi.fn(),
+  getOrder: vi.fn(),
+  request: vi.fn(),
+}));
+vi.mock('../../../src/api/client', () => ({ listOrders, getOrder, request }));
 vi.mock('../../../src/features/auth/useActiveBranch', () => ({
   useActiveBranch: () => ({
     state: { status: 'active', branch: { id: 1, code: 'GM-001', name: 'Quận 1' } },
@@ -58,6 +62,7 @@ function renderPage(path = '/pos/receipts') {
 beforeEach(() => {
   listOrders.mockReset().mockResolvedValue({ content: [order] });
   getOrder.mockReset().mockResolvedValue(order);
+  request.mockReset();
 });
 
 afterEach(() => {
@@ -127,4 +132,105 @@ it('searches receipts on the server by order code or customer phone', async () =
       expect.any(AbortSignal),
     ),
   );
+});
+
+it('opens the linked customer summary, scopes totals to the active POS branch, and returns to the receipt', async () => {
+  request
+    .mockResolvedValueOnce({
+      page: 0,
+      size: 100,
+      totalElements: 4,
+      totalPages: 2,
+      content: [order, { ...order, id: 43, code: 'POS-43', total: 80000 }],
+    })
+    .mockResolvedValueOnce({
+      page: 1,
+      size: 100,
+      totalElements: 4,
+      totalPages: 2,
+      content: [
+        {
+          ...order,
+          id: 44,
+          code: 'OTHER-BRANCH',
+          branch: { id: 2, code: 'GM-002', name: 'Quận 2' },
+        },
+        { ...order, id: 45, code: 'ONLINE', channel: 'WEB' },
+      ],
+    });
+  renderPage('/pos/receipts?orderId=42');
+  fireEvent.click(await screen.findByRole('button', { name: 'Xem tổng hợp hóa đơn' }));
+  expect(await screen.findByText('188.000 ₫')).toBeTruthy();
+  expect(screen.getByText('Giá trị hóa đơn gốc, chưa trừ tiền trả hàng')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'OTHER-BRANCH' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'ONLINE' })).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledWith(
+    '/customers/{customerId}/orders',
+    'get',
+    expect.objectContaining({
+      path: { customerId: 7 },
+      query: { page: 0, size: 100 },
+    }),
+  );
+  getOrder.mockResolvedValueOnce({ ...order, id: 43, code: 'POS-43', total: 80000 });
+  fireEvent.click(screen.getByRole('button', { name: 'POS-43' }));
+  expect(await screen.findByRole('article')).toBeTruthy();
+  expect(getOrder).toHaveBeenLastCalledWith(43, expect.any(AbortSignal));
+  fireEvent.click(screen.getByRole('button', { name: 'Tổng hợp hóa đơn' }));
+  expect(await screen.findByRole('heading', { name: 'Tổng hợp hóa đơn theo khách' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Quay lại' }));
+  expect(await screen.findByRole('article', { name: `Hóa đơn ${order.code}` })).toBeTruthy();
+});
+
+it('hides the summary action for walk-in receipts', async () => {
+  getOrder.mockResolvedValue({ ...order, customer: null });
+  renderPage('/pos/receipts?orderId=42');
+  await screen.findByRole('article');
+  expect(screen.queryByRole('button', { name: 'Xem tổng hợp hóa đơn' })).toBeNull();
+});
+
+it('retries a failed customer history request without showing a partial total', async () => {
+  request
+    .mockRejectedValueOnce({ status: 500, message: 'Lỗi lịch sử' })
+    .mockResolvedValueOnce({ page: 0, size: 100, totalElements: 0, totalPages: 0, content: [] });
+  renderPage('/pos/receipts?customerId=7');
+  expect(await screen.findByText('Lỗi lịch sử')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+  expect(await screen.findByText('Chưa có hóa đơn POS tại chi nhánh này')).toBeTruthy();
+});
+
+it('paginates the visible receipts while keeping the total across all pages', async () => {
+  const content = Array.from({ length: 21 }, (_, index) => ({
+    ...order,
+    id: index + 1,
+    code: `POS-${index + 1}`,
+    total: 1000,
+  }));
+  request.mockResolvedValue({ page: 0, size: 100, totalElements: 21, totalPages: 1, content });
+  renderPage('/pos/receipts?customerId=7');
+  expect(await screen.findByText('21.000 ₫')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'POS-21' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Sau' }));
+  expect(screen.getByRole('button', { name: 'POS-21' })).toBeTruthy();
+  expect(screen.getByText('21.000 ₫')).toBeTruthy();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('includes returned POS receipts at their original value and opens their details', async () => {
+  const returned = { ...order, id: 46, code: 'POS-46', status: 'RETURNED' };
+  request.mockResolvedValue({
+    page: 0,
+    size: 100,
+    totalElements: 1,
+    totalPages: 1,
+    content: [returned],
+  });
+  getOrder.mockResolvedValue(returned);
+  renderPage('/pos/receipts?customerId=7');
+  expect(await screen.findByText('Đã trả hàng')).toBeTruthy();
+  expect(screen.getAllByText('108.000 ₫').length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole('button', { name: 'POS-46' }));
+  expect(await screen.findByRole('article', { name: 'Hóa đơn POS-46' })).toBeTruthy();
+  expect(screen.getByText('Đã trả hàng')).toBeTruthy();
 });

@@ -1,0 +1,157 @@
+.customer-receipts {
+  display: grid;
+  gap: var(--gm-space-5);
+}
+
+.customer-receipts__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--gm-space-4);
+}
+
+.customer-receipts__header h2,
+.customer-receipts__header p {
+  margin: 0 0 var(--gm-space-2);
+}
+
+.customer-receipts__eyebrow,
+.customer-receipts__header p,
+.customer-receipts__stats span,
+.customer-receipts__stats small {
+  color: var(--gm-color-text-secondary);
+}
+
+.customer-receipts__stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--gm-space-3);
+  margin-bottom: var(--gm-space-5);
+}
+
+.customer-receipts__stats > div {
+  display: grid;
+  align-content: start;
+  gap: var(--gm-space-2);
+  padding: var(--gm-space-4);
+  border: 1px solid var(--gm-color-border);
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-color-surface);
+}
+
+.customer-receipts__stats strong {
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.customer-receipts__table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--gm-color-border);
+  border-radius: var(--gm-radius-md);
+  background: var(--gm-color-surface);
+}
+
+.customer-receipts__table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.customer-receipts__table th,
+.customer-receipts__table td {
+  padding: var(--gm-space-3) var(--gm-space-4);
+  border-bottom: 1px solid var(--gm-color-border);
+  white-space: nowrap;
+}
+
+.customer-receipts__table th {
+  background: var(--gm-color-page);
+}
+
+.customer-receipts__table tr:last-child td {
+  border-bottom: 0;
+}
+
+.customer-receipts__table td:last-child,
+.customer-receipts__table th:last-child {
+  text-align: right;
+}
+
+.customer-receipts__table button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--gm-color-primary);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.pos-receipts__history-action {
+  display: inline-block;
+  margin-left: var(--gm-space-2);
+}
+
+@media (max-width: 700px) {
+  .customer-receipts__stats {
+    grid-template-columns: 1fr;
+  }
+
+  .customer-receipts__header {
+    flex-wrap: wrap;
+  }
+}
+
+@media print {
+  .pos-receipts__history-action {
+    display: none;
+  }
+}
+
+@media (max-width: 700px) {
+  .customer-receipts__table-wrap {
+    overflow: visible;
+    border: 0;
+    background: none;
+  }
+
+  .customer-receipts__table,
+  .customer-receipts__table tbody,
+  .customer-receipts__table tr,
+  .customer-receipts__table td {
+    display: block;
+  }
+
+  .customer-receipts__table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .customer-receipts__table tr {
+    margin-bottom: var(--gm-space-3);
+    padding: var(--gm-space-3);
+    border: 1px solid var(--gm-color-border);
+    border-radius: var(--gm-radius-md);
+    background: var(--gm-color-surface);
+  }
+
+  .customer-receipts__table td,
+  .customer-receipts__table td:last-child {
+    padding: var(--gm-space-1) 0;
+    border: 0;
+    white-space: normal;
+    text-align: left;
+  }
+
+  .customer-receipts__table td[data-label]::before {
+    content: attr(data-label) ' · ';
+    color: var(--gm-color-text-secondary);
+  }
+
+  .customer-receipts__table td:last-child {
+    font-weight: 700;
+  }
+}
