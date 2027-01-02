@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Product, Quote } from '../../../src/api/client';
 import PosSalePage from '../../../src/features/pos/PosSalePage';
@@ -227,6 +227,7 @@ describe('POS checkout', () => {
     expect(receipt.textContent).toContain(paidOrder.code);
     expect(receipt.textContent).toContain('Nguyễn An');
     expect(receipt.textContent).toContain('Lê Hoàng Mai');
+    expect(receipt.textContent).toContain('0900000000');
     expect(receipt.textContent).toContain('Tiền thừa 8.000 ₫');
     const print = vi.spyOn(window, 'print').mockImplementation(() => undefined);
     fireEvent.click(screen.getByRole('button', { name: 'In hóa đơn' }));
@@ -235,6 +236,40 @@ describe('POS checkout', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Đơn hàng mới' }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText('Giỏ hàng đang trống')).toBeTruthy();
+  });
+
+  it('removes a customer deactivated during checkout while preserving the cart', async () => {
+    customers.mockResolvedValue({
+      content: [{ id: 9, name: 'Lê Hoàng Mai', phone: '0900000000', active: true }],
+    });
+    completePosOrder.mockRejectedValue({
+      status: 422,
+      code: 'CUSTOMER_INACTIVE',
+      message: 'Khách hàng đã ngừng hoạt động',
+    });
+    render(<PosSalePage item={POS_NAVIGATION[0]} />);
+    const search = screen.getByLabelText('Quét mã vạch hoặc tìm theo tên / SKU');
+    fireEvent.change(search, { target: { value: product.sku } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    await screen.findByText(product.name);
+    fireEvent.change(screen.getByLabelText('Số điện thoại'), { target: { value: '0900000000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Tìm khách' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Gắn khách' }));
+    const checkout = screen.getByRole('button', { name: 'Thanh toán · F4' });
+    await waitFor(() => expect((checkout as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(checkout);
+    fireEvent.click(screen.getByRole('button', { name: 'Thẻ' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hoàn tất' }));
+    expect(await screen.findByText('Khách hàng đã ngừng hoạt động')).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Đổi khách' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('spinbutton', { name: `Số lượng ${product.name}` })).toBeTruthy();
+    await waitFor(() =>
+      expect(quoteOrder).toHaveBeenLastCalledWith(
+        { branchId: 1, items: [{ productId: 205, quantity: 1 }] },
+        expect.any(AbortSignal),
+      ),
+    );
   });
 
   it('retries an uncertain network result with the exact same key and request', async () => {

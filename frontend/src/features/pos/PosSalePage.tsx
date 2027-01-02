@@ -731,6 +731,7 @@ function PosSaleContent({
           quote={checkoutQuote}
           manualDiscount={manualDiscount}
           onClose={() => setCheckoutQuote(null)}
+          onCustomerInactive={() => setCustomer(null)}
           onCompleted={() => {
             dispatch({ type: 'clear' });
             setCustomer(null);
