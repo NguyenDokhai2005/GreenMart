@@ -60,7 +60,9 @@ export default function CustomerReceiptSummary({
         <div>
           <p className="customer-receipts__eyebrow">Hóa đơn · Khách hàng</p>
           <h2 id="customer-receipts-title">Tổng hợp hóa đơn theo khách</h2>
-          <p>Hóa đơn POS hoàn tất hoặc đã trả hàng tại chi nhánh đang chọn, trong toàn bộ thời gian.</p>
+          <p>
+            Hóa đơn POS hoàn tất hoặc đã trả hàng tại chi nhánh đang chọn, trong toàn bộ thời gian.
+          </p>
         </div>
         <Button variant="secondary" onClick={onBack}>
           Quay lại
