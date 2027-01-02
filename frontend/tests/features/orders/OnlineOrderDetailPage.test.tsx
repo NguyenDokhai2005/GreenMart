@@ -174,4 +174,26 @@ describe('Online order detail #81', () => {
     fireEvent.click(confirm);
     expect(completeOnlineOrder).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['WEB', 'MARKET'] as const)(
+    'displays shipping fee before total for %s orders',
+    async (channel) => {
+      getOrder.mockResolvedValue({
+        ...order,
+        channel,
+        code: `${channel}-GM001-20261105-0008`,
+        subtotal: 33000,
+        itemDiscount: 0,
+        orderDiscount: 0,
+        manualDiscount: 0,
+        discount: 0,
+        shippingFee: 9000,
+        total: 42000,
+      });
+      mount();
+      expect(await screen.findByText('Phí giao hàng')).toBeTruthy();
+      expect(screen.getByText('9.000 đ')).toBeTruthy();
+      expect(screen.getByText('42.000 đ')).toBeTruthy();
+    },
+  );
 });

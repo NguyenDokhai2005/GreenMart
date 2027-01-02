@@ -403,8 +403,10 @@ public class ReturnServiceImpl implements ReturnService {
             return 0L;
         }
 
-        // Phần giảm cấp đơn (KM cấp đơn + giảm tay cấp đơn) = Tổng sau giảm dòng - Tổng thực thu
-        long orderLevelDiscount = Math.max(0L, sumAfterItemDiscount - order.getTotal());
+        // Phần giảm cấp đơn (KM cấp đơn + giảm tay cấp đơn) = Tổng sau giảm dòng - Tiền hàng thực thu (không hoàn phí giao hàng)
+        long shippingFee = order.getShippingFee() != null ? order.getShippingFee() : 0L;
+        long paidForItems = Math.max(0L, order.getTotal() - shippingFee);
+        long orderLevelDiscount = Math.max(0L, sumAfterItemDiscount - paidForItems);
 
         BigDecimal lineNet = BigDecimal.valueOf(targetItem.getLineTotal());
         BigDecimal totalNetLines = BigDecimal.valueOf(sumAfterItemDiscount);

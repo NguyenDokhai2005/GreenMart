@@ -65,7 +65,7 @@ public class ReportQueryRepository {
         String sql = String.format("""
                 SELECT 
                     to_char(%s, '%s') AS bucket,
-                    COALESCE(SUM(o.total), 0) AS gross_revenue,
+                    COALESCE(SUM(o.total - o.shipping_fee), 0) AS gross_revenue,
                     COUNT(o.id) AS order_count
                 FROM sales_order o
                 WHERE %s
@@ -190,7 +190,7 @@ public class ReportQueryRepository {
 
         String sql = String.format("""
                 WITH sales_lines AS (
-                    SELECT o.id AS order_id, o.total AS order_total, oi.id AS order_item_id,
+                    SELECT o.id AS order_id, (o.total - o.shipping_fee) AS order_total, oi.id AS order_item_id,
                         oi.product_id, oi.quantity,
                         CASE WHEN SUM(oi.line_total) OVER (PARTITION BY o.id) = 0
                              THEN oi.quantity ELSE oi.line_total END AS weight

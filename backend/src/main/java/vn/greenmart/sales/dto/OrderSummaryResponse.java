@@ -11,6 +11,7 @@ public record OrderSummaryResponse(
     CustomerRef customer,
     String status,
     Integer itemCount,
+    Long shippingFee,
     Long total,
     Instant createdAt,
     Instant completedAt

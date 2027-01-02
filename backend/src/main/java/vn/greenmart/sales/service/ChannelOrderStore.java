@@ -31,15 +31,16 @@ public class ChannelOrderStore {
     }
 
     public Stored insert(long channelId, String channel, String externalId, long branch, Long customer,
-                         String status, OffsetDateTime reservedUntil, Instant orderedAt, long total, List<Line> lines) {
+                         String status, OffsetDateTime reservedUntil, Instant orderedAt,
+                         long subtotal, long shippingFee, long total, List<Line> lines) {
         long id = jdbc.queryForObject("SELECT nextval('sales_order_id_seq')", Long.class);
         String code = channel + "-" + id;
         jdbc.update("""
                 INSERT INTO sales_order(id,code,channel_id,external_order_id,branch_id,customer_id,status,
-                                        subtotal,total,reserved_until,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)
-                """, id, code, channelId, externalId, branch, customer, status, total, total, reservedUntil,
-                java.sql.Timestamp.from(orderedAt));
+                                        subtotal,shipping_fee,total,reserved_until,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                """, id, code, channelId, externalId, branch, customer, status, subtotal, shippingFee, total,
+                reservedUntil, java.sql.Timestamp.from(orderedAt));
         for (Line line : lines) {
             jdbc.update("""
                     INSERT INTO order_item(order_id,product_id,quantity,unit_price,line_total) VALUES (?,?,?,?,?)

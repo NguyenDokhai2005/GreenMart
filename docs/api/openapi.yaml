@@ -1149,7 +1149,7 @@ paths:
 
         - Thiếu tồn ở mọi chi nhánh phục vụ kênh → đơn vẫn được lưu ở REJECTED, trả **409** `INSUFFICIENT_STOCK`.
         - SKU kênh chưa ánh xạ → đơn lưu ở REJECTED, trả **422** `UNMAPPED_SKU`.
-        - Đơn giá ghi theo giá kênh (khách đã trả giá đó, BA E4); `shippingFee` chỉ để đối chiếu, không lưu (giao vận ngoài phạm vi).
+        - Đơn giá ghi theo giá kênh (khách đã trả giá đó, BA E4); `shippingFee` được lưu riêng trên đơn và cộng vào `total` (`total = subtotal - discount + shippingFee`). Hoàn tiền trả hàng và báo cáo doanh thu chỉ tính trên tiền hàng (không gồm `shippingFee`).
       operationId: receiveChannelOrder
       security: []
       parameters:
@@ -2682,6 +2682,7 @@ components:
           nullable: true
         status: { $ref: '#/components/schemas/OrderStatus' }
         itemCount: { type: integer, description: Tổng số lượng hàng trong đơn }
+        shippingFee: { $ref: '#/components/schemas/Money', description: Phí giao hàng (0 với đơn POS hoặc đơn không có phí) }
         total: { $ref: '#/components/schemas/Money' }
         createdAt: { type: string, format: date-time }
         completedAt: { type: string, format: date-time, nullable: true }
@@ -3169,7 +3170,7 @@ components:
               externalSku: { $ref: '#/components/schemas/ExternalSku' }
               quantity: { type: integer, minimum: 1, maximum: 9999 }
               unitPrice: { $ref: '#/components/schemas/Money' }
-        shippingFee: { allOf: [{ $ref: '#/components/schemas/Money' }], description: 'Chỉ để đối chiếu, không lưu' }
+        shippingFee: { allOf: [{ $ref: '#/components/schemas/Money' }], description: 'Phí giao hàng do kênh gửi (mặc định 0 nếu không gửi), lưu riêng trên đơn và cộng vào total' }
         paymentMethod: { $ref: '#/components/schemas/ChannelPaymentMethod' }
     ChannelOrderAck:
       type: object

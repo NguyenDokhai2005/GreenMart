@@ -67,7 +67,11 @@ public class ChannelOrderIntake {
         var unmapped = new ArrayList<String>();
         var lines = new ArrayList<ChannelOrderStore.Line>();
         var quantities = new TreeMap<Long, Integer>();
-        long total = 0;
+        long shippingFee = request.shippingFee() != null ? request.shippingFee() : 0L;
+        if (shippingFee < 0) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR, "Phí giao hàng không được âm");
+        }
+        long subtotal = 0;
         for (var item : request.items()) {
             try {
                 var mapping = channels.findMappedProduct(config.id(), item.externalSku());
@@ -82,12 +86,18 @@ public class ChannelOrderIntake {
                     continue;
                 }
                 long amount = Math.multiplyExact(item.unitPrice(), item.quantity().longValue());
-                total = Math.addExact(total, amount);
+                subtotal = Math.addExact(subtotal, amount);
                 lines.add(new ChannelOrderStore.Line(productId, product.sku(), item.quantity(), item.unitPrice(), amount));
                 quantities.merge(productId, item.quantity(), Integer::sum);
             } catch (ArithmeticException ex) {
                 throw new AppException(ErrorCode.VALIDATION_ERROR, "Tổng tiền đơn vượt giới hạn");
             }
+        }
+        long total;
+        try {
+            total = Math.addExact(subtotal, shippingFee);
+        } catch (ArithmeticException ex) {
+            throw new AppException(ErrorCode.VALIDATION_ERROR, "Tổng tiền đơn vượt giới hạn");
         }
         long customer = customers.resolveChannelCustomer(request.customer().phone(), request.customer().name());
         if (!unmapped.isEmpty()) {
@@ -115,7 +125,7 @@ public class ChannelOrderIntake {
         boolean cod = request.paymentMethod() == ChannelOrderRequest.PaymentMethod.COD;
         String status = cod ? "CONFIRMED" : "RESERVED";
         var order = orders.insert(config.id(), channel, request.externalOrderId(), branch, customer, status,
-                cod ? null : now.plusMinutes(15), request.orderedAt().toInstant(), total, lines);
+                cod ? null : now.plusMinutes(15), request.orderedAt().toInstant(), subtotal, shippingFee, total, lines);
         quantities.forEach((product, qty) -> inventory.reserve(branch, product, qty, order.id()));
         orderEvent(order, now, null);
         return new Result(ack(order, null), false, null, Map.of());
@@ -124,7 +134,7 @@ public class ChannelOrderIntake {
     private Result reject(long channelId, String channel, ChannelOrderRequest request, long branch, long customer,
                           ErrorCode error, String reason, String detailKey, Object details) {
         var rejected = orders.insert(channelId, channel, request.externalOrderId(), branch, customer, "REJECTED",
-                null, request.orderedAt().toInstant(), 0, List.of());
+                null, request.orderedAt().toInstant(), 0, 0, 0, List.of());
         orderEvent(rejected, OffsetDateTime.now(ZoneOffset.UTC), reason);
         return new Result(ack(rejected, reason), false, error,
                 Map.of("orderId", rejected.id(), "status", "REJECTED", detailKey, details));

@@ -52,6 +52,9 @@ public class SalesOrder {
     @Column(name = "manual_discount_reason", length = 255)
     private String manualDiscountReason;
 
+    @Column(name = "shipping_fee", nullable = false)
+    private Long shippingFee = 0L;
+
     @Column(nullable = false)
     private Long total = 0L;
 
